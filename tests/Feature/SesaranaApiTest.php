@@ -129,4 +129,48 @@ class SesaranaApiTest extends TestCase
              ->assertOk()
              ->assertJsonPath('data.status', 'Diambil');
     }
+
+    public function test_10_pelanggan_dapat_melihat_daftar_pesanan_miliknya_dan_logout(): void
+    {
+        $customer = User::factory()->create(['role' => 'customer']);
+        Order::factory()->create(['user_id' => $customer->id]);
+
+        Sanctum::actingAs($customer);
+
+        $this->getJson('/api/v1/orders/me')->assertOk();
+        $this->postJson('/api/v1/logout')->assertNoContent();
+    }
+
+    public function test_11_admin_dapat_membuat_dan_memperbarui_layanan(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($admin);
+
+        $createResponse = $this->postJson('/api/v1/admin/services', [
+            'name' => 'Cuci Komplit Express',
+            'price_per_kg' => 10000,
+            'estimated_duration_hours' => 24,
+        ])->assertCreated()
+          ->assertJsonPath('data.name', 'Cuci Komplit Express')
+          ->assertJsonPath('data.price_per_kg', 10000);
+
+        $serviceId = $createResponse->json('data.id');
+
+        $this->patchJson("/api/v1/admin/services/{$serviceId}", [
+            'price_per_kg' => 12000,
+        ])->assertOk()
+          ->assertJsonPath('data.price_per_kg', 12000);
+    }
+
+    public function test_12_pickup_sebelum_status_selesai_ditolak_409(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $order = Order::factory()->create(['current_status' => OrderStatus::Dicuci]);
+
+        Sanctum::actingAs($admin);
+
+        $this->patchJson("/api/v1/admin/orders/{$order->id}/pickup", [
+            'note' => 'Diambil lebih awal',
+        ])->assertStatus(409);
+    }
 }
