@@ -19,11 +19,20 @@ class OrderController extends Controller
     {
     }
 
-    public function index(): AnonymousResourceCollection
+    public function index(Request $request)
     {
-        $orders = Order::with('service')->latest()->get();
-
-        return OrderResource::collection($orders);
+        $query = Order::with(['service', 'histories', 'customer'])->latest();
+        if ($request->filled('status')) {
+            $query->where('current_status', $request->query('status'));
+        }
+        if ($request->filled('search')) {
+            $search = $request->query('search');
+            $query->where(function ($q) use ($search) {
+                $q->where('customer_name', 'like', "%{$search}%")
+                  ->orWhere('customer_phone', 'like', "%{$search}%");
+            });
+        }
+        return OrderResource::collection($query->get());
     }
 
     public function store(StoreOrderRequest $request): JsonResponse
