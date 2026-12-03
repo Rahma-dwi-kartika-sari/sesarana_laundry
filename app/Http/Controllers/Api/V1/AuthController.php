@@ -26,7 +26,7 @@ class AuthController extends Controller
             'message' => 'Registrasi berhasil',
             'data' => [
                 'token' => $token,
-                'user' => $user->only(['id', 'name', 'phone', 'role']),
+                'user' => $user->only(['id', 'name', 'phone', 'address', 'gender', 'role']),
             ],
         ], 201);
     }
@@ -47,7 +47,7 @@ class AuthController extends Controller
             'message' => 'Login berhasil',
             'data' => [
                 'token' => $token,
-                'user' => $user->only(['id', 'name', 'phone', 'role']),
+                'user' => $user->only(['id', 'name', 'phone', 'address', 'gender', 'role']),
             ],
         ]);
     }

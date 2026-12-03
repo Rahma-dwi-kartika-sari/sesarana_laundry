@@ -1,6 +1,6 @@
 
 import 'package:flutter/material.dart';
-import 'screens/login_page.dart';
+import 'screens/auth_gate.dart';
 
 void main() {
   runApp(const SesaranApp());
@@ -18,7 +18,7 @@ class SesaranApp extends StatelessWidget {
         useMaterial3: true,
         fontFamily: 'Roboto',
       ),
-      home: const LoginPage(),
+      home: const AuthGate(),
     );
   }
 }

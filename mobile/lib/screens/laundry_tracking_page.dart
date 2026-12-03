@@ -1,6 +1,8 @@
 
 import 'package:flutter/material.dart';
 
+import '../utils/customer_order_formatters.dart';
+
 class LaundryTrackingPage extends StatelessWidget {
   final Map<String, dynamic> order;
 
@@ -37,13 +39,13 @@ class LaundryTrackingPage extends StatelessWidget {
   ];
 
   int getCurrentStep() {
-    final status = (order['status'] ?? '').toString().toLowerCase();
-
-    if (status.contains('selesai')) return 4;
-    if (status.contains('setrika')) return 3;
-    if (status.contains('cuci')) return 2;
-    if (status.contains('proses')) return 2;
-    return 1;
+    return switch (customerOrderStatus(order)) {
+      'Diterima' => 1,
+      'Dicuci' => 2,
+      'Setrika' => 3,
+      'Selesai' || 'Diambil' => 4,
+      _ => 1,
+    };
   }
 
   @override
@@ -82,7 +84,7 @@ class LaundryTrackingPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    order['id']?.toString() ?? '-',
+                    '#${order['id'] ?? '-'}',
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
@@ -91,7 +93,7 @@ class LaundryTrackingPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    order['service']?.toString() ?? '-',
+                    customerOrderServiceName(order),
                     style: const TextStyle(color: Colors.white),
                   ),
                 ],

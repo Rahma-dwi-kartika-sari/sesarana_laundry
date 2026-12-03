@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../repositories/auth_repository.dart';
 import '../storage/token_storage.dart';
 import 'home_page.dart';
+import 'register_page.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -66,7 +67,7 @@ class _LoginPageState extends State<LoginPage> {
 
       // Memastikan akun merupakan pelanggan
       if (user['role'] != 'customer') {
-        await tokenStorage.deleteToken();
+        await tokenStorage.clearSession();
 
         if (!mounted) return;
 
@@ -323,11 +324,9 @@ class _LoginPageState extends State<LoginPage> {
               Center(
                 child: TextButton(
                   onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Halaman pendaftaran akan segera tersedia.',
-                        ),
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (context) => const RegisterPage(),
                       ),
                     );
                   },

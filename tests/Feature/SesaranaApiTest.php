@@ -19,14 +19,21 @@ class SesaranaApiTest extends TestCase
         $this->postJson('/api/v1/register', [
             'name' => 'Naila Putri',
             'phone' => '081299998888',
+            'address' => 'Jl. Mawar No. 10',
+            'gender' => 'P',
             'password' => 'rahasia123',
             'password_confirmation' => 'rahasia123',
-        ])->assertCreated();
+        ])->assertCreated()
+            ->assertJsonPath('data.user.address', 'Jl. Mawar No. 10')
+            ->assertJsonPath('data.user.gender', 'P');
 
         $this->postJson('/api/v1/login', [
             'phone' => '081299998888',
             'password' => 'rahasia123',
-        ])->assertOk()->assertJsonStructure(['data' => ['token', 'user']]);
+        ])->assertOk()
+            ->assertJsonStructure(['data' => ['token', 'user']])
+            ->assertJsonPath('data.user.address', 'Jl. Mawar No. 10')
+            ->assertJsonPath('data.user.gender', 'P');
     }
 
     public function test_02_login_kredensial_salah_mengembalikan_401(): void
@@ -52,8 +59,8 @@ class SesaranaApiTest extends TestCase
             'service_id' => $service->id,
             'weight_kg' => 3.5,
         ])->assertCreated()
-          ->assertJsonPath('data.total_price', 24500)
-          ->assertJsonPath('data.status', 'Diterima');
+            ->assertJsonPath('data.total_price', 24500)
+            ->assertJsonPath('data.status', 'Diterima');
     }
 
     public function test_04_admin_dapat_membuat_pesanan_pelanggan_tanpa_akun(): void
@@ -70,8 +77,8 @@ class SesaranaApiTest extends TestCase
             'service_id' => $service->id,
             'weight_kg' => 2.0,
         ])->assertCreated()
-          ->assertJsonPath('data.user_id', null)
-          ->assertJsonPath('data.total_price', 14000);
+            ->assertJsonPath('data.user_id', null)
+            ->assertJsonPath('data.total_price', 14000);
     }
 
     public function test_05_validasi_input_tidak_valid_mengembalikan_422(): void
@@ -126,18 +133,29 @@ class SesaranaApiTest extends TestCase
         $this->patchJson("/api/v1/admin/orders/{$order->id}/status", ['status' => 'Setrika'])->assertOk();
         $this->patchJson("/api/v1/admin/orders/{$order->id}/status", ['status' => 'Selesai'])->assertOk();
         $this->patchJson("/api/v1/admin/orders/{$order->id}/pickup", ['note' => 'Diambil sendiri'])
-             ->assertOk()
-             ->assertJsonPath('data.status', 'Diambil');
+            ->assertOk()
+            ->assertJsonPath('data.status', 'Diambil');
     }
 
     public function test_10_pelanggan_dapat_melihat_daftar_pesanan_miliknya_dan_logout(): void
     {
         $customer = User::factory()->create(['role' => 'customer']);
-        Order::factory()->create(['user_id' => $customer->id]);
+        $order = Order::factory()->create(['user_id' => $customer->id]);
+        $order->histories()->create([
+            'changed_by' => $order->created_by,
+            'status' => OrderStatus::Diterima,
+            'changed_at' => now(),
+            'note' => 'Pesanan diterima',
+        ]);
 
         Sanctum::actingAs($customer);
 
-        $this->getJson('/api/v1/orders/me')->assertOk();
+        $this->getJson('/api/v1/orders/me')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $order->id)
+            ->assertJsonPath('data.0.status', 'Diterima')
+            ->assertJsonPath('data.0.service.id', $order->service_id)
+            ->assertJsonPath('data.0.histories.0.note', 'Pesanan diterima');
         $this->postJson('/api/v1/logout')->assertNoContent();
     }
 
@@ -151,15 +169,15 @@ class SesaranaApiTest extends TestCase
             'price_per_kg' => 10000,
             'estimated_duration_hours' => 24,
         ])->assertCreated()
-          ->assertJsonPath('data.name', 'Cuci Komplit Express')
-          ->assertJsonPath('data.price_per_kg', 10000);
+            ->assertJsonPath('data.name', 'Cuci Komplit Express')
+            ->assertJsonPath('data.price_per_kg', 10000);
 
         $serviceId = $createResponse->json('data.id');
 
         $this->patchJson("/api/v1/admin/services/{$serviceId}", [
             'price_per_kg' => 12000,
         ])->assertOk()
-          ->assertJsonPath('data.price_per_kg', 12000);
+            ->assertJsonPath('data.price_per_kg', 12000);
     }
 
     public function test_12_pickup_sebelum_status_selesai_ditolak_409(): void
@@ -172,5 +190,16 @@ class SesaranaApiTest extends TestCase
         $this->patchJson("/api/v1/admin/orders/{$order->id}/pickup", [
             'note' => 'Diambil lebih awal',
         ])->assertStatus(409);
+    }
+
+    public function test_13_daftar_layanan_hanya_menampilkan_layanan_aktif(): void
+    {
+        $activeService = Service::factory()->create(['is_active' => true]);
+        Service::factory()->create(['is_active' => false]);
+
+        $this->getJson('/api/v1/services')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $activeService->id);
     }
 }

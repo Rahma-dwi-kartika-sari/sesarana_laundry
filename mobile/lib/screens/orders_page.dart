@@ -1,8 +1,21 @@
 
 import 'package:flutter/material.dart';
 
+import '../utils/customer_order_formatters.dart';
+
 class OrdersPage extends StatefulWidget {
-  const OrdersPage({super.key});
+  const OrdersPage({
+    super.key,
+    required this.orders,
+    required this.isLoading,
+    required this.errorMessage,
+    required this.onRefresh,
+  });
+
+  final List<Map<String, dynamic>> orders;
+  final bool isLoading;
+  final String? errorMessage;
+  final Future<void> Function() onRefresh;
 
   @override
   State<OrdersPage> createState() => _OrdersPageState();
@@ -14,47 +27,6 @@ class _OrdersPageState extends State<OrdersPage>
 
   final Color primaryBlue = const Color(0xFF1976D2);
   final Color backgroundColor = const Color(0xFFF5F7FB);
-
-  // Data contoh pesanan.
-  // Nantinya dapat diganti dengan data dari API Laravel.
-  final List<Map<String, dynamic>> orders = [
-    {
-      'id': 'SSR-20250508-03',
-      'service': 'Cuci Komplit Reguler',
-      'date': '08 Mei 2025',
-      'weight': '4.2 kg',
-      'price': 29400,
-      'status': 'Sedang Disetrika',
-      'description': 'Pakaian sedang dalam proses penyetrikaan.',
-    },
-    {
-      'id': 'SSR-20250505-02',
-      'service': 'Cuci Kering',
-      'date': '05 Mei 2025',
-      'weight': '3.0 kg',
-      'price': 18000,
-      'status': 'Selesai',
-      'description': 'Pesanan sudah selesai dan siap diambil.',
-    },
-    {
-      'id': 'SSR-20250502-01',
-      'service': 'Cuci Komplit Express',
-      'date': '02 Mei 2025',
-      'weight': '2.5 kg',
-      'price': 25000,
-      'status': 'Selesai',
-      'description': 'Pesanan telah selesai diproses.',
-    },
-    {
-      'id': 'SSR-20250510-04',
-      'service': 'Cuci Kering',
-      'date': '10 Mei 2025',
-      'weight': '5.0 kg',
-      'price': 30000,
-      'status': 'Menunggu Konfirmasi',
-      'description': 'Pesanan sedang menunggu konfirmasi.',
-    },
-  ];
 
   @override
   void initState() {
@@ -68,40 +40,38 @@ class _OrdersPageState extends State<OrdersPage>
     super.dispose();
   }
 
-  String formatRupiah(dynamic price) {
-    final value = (price as num).toInt();
-    final result = value.toString().replaceAllMapped(
-      RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
-      (match) => '${match[1]}.',
-    );
-    return 'Rp$result';
-  }
-
   List<Map<String, dynamic>> getOrdersByTab(int tabIndex) {
     if (tabIndex == 0) {
-      return orders;
+      return widget.orders;
     }
 
     if (tabIndex == 1) {
-      return orders.where((order) {
-        return order['status'] != 'Selesai';
-      }).toList();
+      return widget.orders
+          .where(
+            (order) => !{'Selesai', 'Diambil'}
+                .contains(customerOrderStatus(order)),
+          )
+          .toList();
     }
 
-    return orders.where((order) {
-      return order['status'] == 'Selesai';
-    }).toList();
+    return widget.orders
+        .where(
+          (order) => {'Selesai', 'Diambil'}
+              .contains(customerOrderStatus(order)),
+        )
+        .toList();
   }
 
   Color getStatusColor(String status) {
     switch (status) {
       case 'Selesai':
+      case 'Diambil':
         return Colors.green;
-      case 'Sedang Disetrika':
+      case 'Setrika':
         return Colors.orange;
-      case 'Menunggu Konfirmasi':
+      case 'Diterima':
         return Colors.blue;
-      case 'Sedang Dicuci':
+      case 'Dicuci':
         return Colors.purple;
       default:
         return Colors.grey;
@@ -111,12 +81,13 @@ class _OrdersPageState extends State<OrdersPage>
   IconData getStatusIcon(String status) {
     switch (status) {
       case 'Selesai':
+      case 'Diambil':
         return Icons.check_circle;
-      case 'Sedang Disetrika':
+      case 'Setrika':
         return Icons.iron;
-      case 'Menunggu Konfirmasi':
+      case 'Diterima':
         return Icons.hourglass_empty;
-      case 'Sedang Dicuci':
+      case 'Dicuci':
         return Icons.local_laundry_service;
       default:
         return Icons.info_outline;
@@ -129,8 +100,12 @@ class _OrdersPageState extends State<OrdersPage>
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        final status = order['status'] as String;
+        final status = customerOrderStatus(order);
         final statusColor = getStatusColor(status);
+        final histories = customerOrderHistories(order);
+        final note = histories.isEmpty
+            ? status
+            : histories.last['note']?.toString() ?? status;
 
         return Container(
           padding: const EdgeInsets.all(24),
@@ -164,13 +139,19 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                 ),
                 const SizedBox(height: 20),
-                _detailRow('Kode Pesanan', order['id']),
-                _detailRow('Layanan', order['service']),
-                _detailRow('Tanggal', order['date']),
-                _detailRow('Berat', order['weight']),
+                _detailRow('Kode Pesanan', '#${order['id']}'),
+                _detailRow('Layanan', customerOrderServiceName(order)),
+                _detailRow(
+                  'Tanggal',
+                  formatCustomerDate(order['created_at']),
+                ),
+                _detailRow(
+                  'Berat',
+                  formatCustomerWeight(order['weight_kg']),
+                ),
                 _detailRow(
                   'Total Harga',
-                  formatRupiah(order['price']),
+                  formatCustomerPrice(order['total_price']),
                 ),
                 const SizedBox(height: 16),
                 Container(
@@ -199,7 +180,7 @@ class _OrdersPageState extends State<OrdersPage>
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              order['description'],
+                              note,
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Colors.black54,
@@ -267,7 +248,7 @@ class _OrdersPageState extends State<OrdersPage>
   }
 
   Widget buildOrderCard(Map<String, dynamic> order) {
-    final status = order['status'] as String;
+    final status = customerOrderStatus(order);
     final statusColor = getStatusColor(status);
 
     return Card(
@@ -305,7 +286,7 @@ class _OrdersPageState extends State<OrdersPage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          order['service'],
+                          customerOrderServiceName(order),
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 15,
@@ -313,7 +294,7 @@ class _OrdersPageState extends State<OrdersPage>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          order['id'],
+                          '#${order['id']}',
                           style: const TextStyle(
                             color: Colors.grey,
                             fontSize: 12,
@@ -340,7 +321,7 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    order['date'],
+                    formatCustomerDate(order['created_at']),
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black54,
@@ -354,7 +335,7 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    order['weight'],
+                    formatCustomerWeight(order['weight_kg']),
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black54,
@@ -396,7 +377,7 @@ class _OrdersPageState extends State<OrdersPage>
                     ),
                   ),
                   Text(
-                    formatRupiah(order['price']),
+                    formatCustomerPrice(order['total_price']),
                     style: TextStyle(
                       color: primaryBlue,
                       fontSize: 15,
@@ -415,22 +396,59 @@ class _OrdersPageState extends State<OrdersPage>
   Widget buildOrderList(int tabIndex) {
     final filteredOrders = getOrdersByTab(tabIndex);
 
-    if (filteredOrders.isEmpty) {
+    if (widget.isLoading && widget.orders.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (widget.errorMessage != null && widget.orders.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.errorMessage!,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: widget.onRefresh,
+                child: const Text('Coba lagi'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (filteredOrders.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: widget.onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           children: [
-            Icon(
-              Icons.receipt_long_outlined,
-              size: 65,
-              color: Colors.grey.shade400,
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Belum ada pesanan',
-              style: TextStyle(
-                color: Colors.grey,
-                fontSize: 15,
+            SizedBox(
+              height: 320,
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.receipt_long_outlined,
+                      size: 65,
+                      color: Colors.grey.shade400,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Belum ada pesanan',
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -438,12 +456,16 @@ class _OrdersPageState extends State<OrdersPage>
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-      itemCount: filteredOrders.length,
-      itemBuilder: (context, index) {
-        return buildOrderCard(filteredOrders[index]);
-      },
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        itemCount: filteredOrders.length,
+        itemBuilder: (context, index) {
+          return buildOrderCard(filteredOrders[index]);
+        },
+      ),
     );
   }
 

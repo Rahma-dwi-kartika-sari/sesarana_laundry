@@ -1,5 +1,7 @@
 
 import 'package:flutter/material.dart';
+
+import '../utils/customer_order_formatters.dart';
 import 'laundry_tracking_page.dart';
 
 class OrderDetailPage extends StatelessWidget {
@@ -15,16 +17,12 @@ class OrderDetailPage extends StatelessWidget {
   static const Color grey = Color(0xFF687780);
 
   String formatPrice(dynamic price) {
-    final value = int.tryParse(price.toString()) ?? 0;
-    return 'Rp ${value.toString().replaceAllMapped(
-      RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
-      (m) => '${m[1]}.',
-    )}';
+    return formatCustomerPrice(price);
   }
 
   @override
   Widget build(BuildContext context) {
-    final status = order['status'] ?? 'Sedang Diproses';
+    final status = customerOrderStatus(order);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF6FAFF),
@@ -58,7 +56,7 @@ class OrderDetailPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    order['id']?.toString() ?? '-',
+                    '#${order['id'] ?? '-'}',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 20,
@@ -104,15 +102,15 @@ class OrderDetailPage extends StatelessWidget {
             _infoCard([
               _detailRow(
                 'Jenis Layanan',
-                order['service']?.toString() ?? '-',
+                customerOrderServiceName(order),
               ),
               _detailRow(
                 'Berat Cucian',
-                order['weight']?.toString() ?? '-',
+                formatCustomerWeight(order['weight_kg']),
               ),
               _detailRow(
                 'Tanggal Pesanan',
-                order['date']?.toString() ?? '-',
+                formatCustomerDate(order['created_at']),
               ),
             ]),
 
@@ -132,7 +130,7 @@ class OrderDetailPage extends StatelessWidget {
             _infoCard([
               _detailRow(
                 'Total Pembayaran',
-                formatPrice(order['price'] ?? 0),
+                formatPrice(order['total_price']),
                 bold: true,
               ),
             ]),
