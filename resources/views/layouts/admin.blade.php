@@ -660,6 +660,10 @@
         }
     });
 </script>
+
+{{-- Offline support SESARANA Laundry --}}
+<script src="{{ asset('js/admin-offline.js') }}" defer></script>
+
 @stack('scripts')
 </body>
 </html>
