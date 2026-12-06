@@ -173,7 +173,7 @@
                     </span>
                     <input type="password" id="password" name="password" value="password123"
                            class="form-control form-control-login" placeholder="••••••••" required>
-                    <button type="button" onclick="togglePassword()" class="btn btn-link p-0 text-muted"
+                    <button type="button" onclick="togglePassword()" class="btn btn-link p-0 text-muted"  aria-label="Tampilkan password" aria-pressed="false"
                             style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%);">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
