@@ -1,112 +1,355 @@
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../utils/customer_order_formatters.dart';
+import '../core/api_client.dart';
 
 class OrdersPage extends StatefulWidget {
+  final bool isActiveTab;
+
   const OrdersPage({
     super.key,
-    required this.orders,
-    required this.isLoading,
-    required this.errorMessage,
-    required this.onRefresh,
+    this.isActiveTab = true,
   });
 
-  final List<Map<String, dynamic>> orders;
-  final bool isLoading;
-  final String? errorMessage;
-  final Future<void> Function() onRefresh;
-
   @override
-  State<OrdersPage> createState() => _OrdersPageState();
+  State<OrdersPage> createState() => OrdersPageState();
 }
 
-class _OrdersPageState extends State<OrdersPage>
-    with SingleTickerProviderStateMixin {
+class OrdersPageState extends State<OrdersPage>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late TabController _tabController;
+
+  final ApiClient _apiClient = ApiClient();
 
   final Color primaryBlue = const Color(0xFF1976D2);
   final Color backgroundColor = const Color(0xFFF5F7FB);
 
+  bool isLoading = true;
+  bool isRefreshingSilent = false;
+  String? errorMessage;
+  List orders = [];
+  Timer? _pollTimer;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _tabController = TabController(length: 3, vsync: this);
+    loadOrders();
+    _startPolling();
+  }
+
+  @override
+  void didUpdateWidget(covariant OrdersPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActiveTab && !oldWidget.isActiveTab) {
+      loadOrders(silent: orders.isNotEmpty);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.isActiveTab) {
+      loadOrders(silent: orders.isNotEmpty);
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!mounted || !widget.isActiveTab) return;
+      loadOrders(silent: true);
+    });
   }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _tabController.dispose();
     super.dispose();
   }
 
-  List<Map<String, dynamic>> getOrdersByTab(int tabIndex) {
+  Future<void> loadOrders({bool silent = false}) async {
+    if (!mounted) return;
+
+    if (!silent) {
+      setState(() {
+        isLoading = true;
+        errorMessage = null;
+      });
+    } else {
+      isRefreshingSilent = true;
+    }
+
+    try {
+      final response = await _apiClient.get(
+        'orders/me',
+        authenticated: true,
+      );
+
+      final rawList = response['data'];
+      final parsed = [];
+      if (rawList is List) {
+        for (final item in rawList) {
+          if (item is Map) {
+            parsed.add(Map.from(item));
+          }
+        }
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        orders = parsed;
+        isLoading = false;
+        isRefreshingSilent = false;
+        errorMessage = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        if (!silent || orders.isEmpty) {
+          errorMessage = e.toString().replaceFirst('Exception: ', '');
+        }
+        isLoading = false;
+        isRefreshingSilent = false;
+      });
+    }
+  }
+
+  String _rawStatus(dynamic rawOrder) {
+    if (rawOrder is! Map) return '';
+    return (rawOrder['status'] ?? rawOrder['current_status'] ?? '')
+        .toString();
+  }
+
+  bool _isCompletedOrder(dynamic rawOrder) {
+    if (rawOrder is! Map) return false;
+    final status = _rawStatus(rawOrder).toLowerCase();
+
+    return status == 'completed' ||
+        status == 'picked_up' ||
+        status == 'done' ||
+        status == 'selesai' ||
+        status.contains('selesai') ||
+        status.contains('diambil') ||
+        rawOrder['picked_up_at'] != null;
+  }
+
+  String _statusLabel(String rawStatus) {
+    switch (rawStatus.toLowerCase()) {
+      case 'pending':
+      case 'waiting_confirmation':
+      case 'menunggu_konfirmasi':
+        return 'Menunggu Konfirmasi';
+      case 'received':
+      case 'diterima':
+        return 'Diterima';
+      case 'washing':
+      case 'dicuci':
+        return 'Sedang Dicuci';
+      case 'drying':
+      case 'dikeringkan':
+        return 'Sedang Dikeringkan';
+      case 'ironing':
+      case 'disetrika':
+        return 'Sedang Disetrika';
+      case 'ready':
+      case 'siap_diambil':
+        return 'Siap Diambil';
+      case 'picked_up':
+      case 'diambil':
+        return 'Selesai (Diambil)';
+      case 'completed':
+      case 'selesai':
+        return 'Selesai';
+      default:
+        return rawStatus.isEmpty
+            ? 'Diproses'
+            : rawStatus.replaceAll('_', ' ');
+    }
+  }
+
+  String _statusDescription(String rawStatus, dynamic rawOrder) {
+    if (rawOrder is Map &&
+        rawOrder['status_description'] != null &&
+        rawOrder['status_description'].toString().trim().isNotEmpty) {
+      return rawOrder['status_description'].toString();
+    }
+
+    switch (rawStatus.toLowerCase()) {
+      case 'pending':
+      case 'waiting_confirmation':
+      case 'menunggu_konfirmasi':
+        return 'Pesanan sedang menunggu konfirmasi.';
+      case 'received':
+      case 'diterima':
+        return 'Pesanan telah diterima di outlet dan siap diproses.';
+      case 'washing':
+      case 'dicuci':
+        return 'Pakaian sedang dalam proses pencucian.';
+      case 'drying':
+      case 'dikeringkan':
+        return 'Pakaian sedang dalam proses pengeringan.';
+      case 'ironing':
+      case 'disetrika':
+        return 'Pakaian sedang dalam proses penyetrikaan.';
+      case 'ready':
+      case 'siap_diambil':
+        return 'Pesanan sudah selesai dan siap diambil.';
+      case 'picked_up':
+      case 'diambil':
+      case 'completed':
+      case 'selesai':
+        return 'Pesanan telah selesai diproses.';
+      default:
+        return 'Status pesanan diperbarui oleh petugas.';
+    }
+  }
+
+  String _orderCode(dynamic rawOrder) {
+    if (rawOrder is! Map) return '-';
+    if (rawOrder['order_number'] != null &&
+        rawOrder['order_number'].toString().isNotEmpty) {
+      return rawOrder['order_number'].toString();
+    }
+    if (rawOrder['code'] != null && rawOrder['code'].toString().isNotEmpty) {
+      return rawOrder['code'].toString();
+    }
+    return '#${rawOrder['id'] ?? '-'}';
+  }
+
+  String _serviceName(dynamic rawOrder) {
+    if (rawOrder is! Map) return 'Layanan Laundry';
+    final serviceObj = rawOrder['service'];
+    if (serviceObj is Map && serviceObj['name'] != null) {
+      return serviceObj['name'].toString();
+    }
+    if (rawOrder['service_name'] != null) {
+      return rawOrder['service_name'].toString();
+    }
+    return 'Layanan Laundry';
+  }
+
+  String _formatDate(dynamic isoDate) {
+    if (isoDate == null) return '-';
+    final parsed = DateTime.tryParse(isoDate.toString())?.toLocal();
+    if (parsed == null) return isoDate.toString();
+
+    const months = [
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
+    ];
+
+    final day = parsed.day.toString().padLeft(2, '0');
+    return '$day ${months[parsed.month - 1]} ${parsed.year}';
+  }
+
+  String _formatWeight(dynamic rawWeight) {
+    if (rawWeight == null) return '0 kg';
+    if (rawWeight is num) {
+      final isWhole = rawWeight % 1 == 0;
+      return isWhole
+          ? '${rawWeight.toInt()} kg'
+          : '${rawWeight.toStringAsFixed(1)} kg';
+    }
+    final text = rawWeight.toString().trim();
+    if (text.toLowerCase().endsWith('kg')) return text;
+    return '$text kg';
+  }
+
+  String formatRupiah(dynamic price) {
+    final value = price is num
+        ? price.toInt()
+        : int.tryParse(
+              (price ?? '0').toString().replaceAll(RegExp(r'[^0-9-]'), ''),
+            ) ??
+            0;
+    final result = value.toString().replaceAllMapped(
+      RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+      (match) => '${match[1]}.',
+    );
+    return 'Rp$result';
+  }
+
+  List getOrdersByTab(int tabIndex) {
     if (tabIndex == 0) {
-      return widget.orders;
+      return orders;
     }
 
     if (tabIndex == 1) {
-      return widget.orders
-          .where(
-            (order) => !{'Selesai', 'Diambil'}
-                .contains(customerOrderStatus(order)),
-          )
-          .toList();
+      return orders.where((order) => !_isCompletedOrder(order)).toList();
     }
 
-    return widget.orders
-        .where(
-          (order) => {'Selesai', 'Diambil'}
-              .contains(customerOrderStatus(order)),
-        )
-        .toList();
+    return orders.where((order) => _isCompletedOrder(order)).toList();
   }
 
-  Color getStatusColor(String status) {
-    switch (status) {
+  Color getStatusColor(String statusLabel) {
+    switch (statusLabel) {
       case 'Selesai':
-      case 'Diambil':
+      case 'Selesai (Diambil)':
         return Colors.green;
-      case 'Setrika':
+      case 'Sedang Disetrika':
+      case 'Sedang Dikeringkan':
+      case 'Siap Diambil':
         return Colors.orange;
+      case 'Menunggu Konfirmasi':
       case 'Diterima':
         return Colors.blue;
-      case 'Dicuci':
+      case 'Sedang Dicuci':
         return Colors.purple;
       default:
         return Colors.grey;
     }
   }
 
-  IconData getStatusIcon(String status) {
-    switch (status) {
+  IconData getStatusIcon(String statusLabel) {
+    switch (statusLabel) {
       case 'Selesai':
-      case 'Diambil':
+      case 'Selesai (Diambil)':
         return Icons.check_circle;
-      case 'Setrika':
+      case 'Sedang Disetrika':
         return Icons.iron;
-      case 'Diterima':
+      case 'Sedang Dikeringkan':
+        return Icons.air;
+      case 'Siap Diambil':
+        return Icons.inventory_2_outlined;
+      case 'Menunggu Konfirmasi':
         return Icons.hourglass_empty;
-      case 'Dicuci':
+      case 'Diterima':
+        return Icons.assignment_turned_in_outlined;
+      case 'Sedang Dicuci':
         return Icons.local_laundry_service;
       default:
         return Icons.info_outline;
     }
   }
 
-  void showOrderDetail(Map<String, dynamic> order) {
+  void showOrderDetail(dynamic rawOrder) {
+    if (rawOrder is! Map) return;
+    final rawStatus = _rawStatus(rawOrder);
+    final status = _statusLabel(rawStatus);
+    final statusColor = getStatusColor(status);
+    final description = _statusDescription(rawStatus, rawOrder);
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        final status = customerOrderStatus(order);
-        final statusColor = getStatusColor(status);
-        final histories = customerOrderHistories(order);
-        final note = histories.isEmpty
-            ? status
-            : histories.last['note']?.toString() ?? status;
-
         return Container(
           padding: const EdgeInsets.all(24),
           decoration: const BoxDecoration(
@@ -139,19 +382,13 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                 ),
                 const SizedBox(height: 20),
-                _detailRow('Kode Pesanan', '#${order['id']}'),
-                _detailRow('Layanan', customerOrderServiceName(order)),
-                _detailRow(
-                  'Tanggal',
-                  formatCustomerDate(order['created_at']),
-                ),
-                _detailRow(
-                  'Berat',
-                  formatCustomerWeight(order['weight_kg']),
-                ),
+                _detailRow('Kode Pesanan', _orderCode(rawOrder)),
+                _detailRow('Layanan', _serviceName(rawOrder)),
+                _detailRow('Tanggal', _formatDate(rawOrder['created_at'])),
+                _detailRow('Berat', _formatWeight(rawOrder['weight_kg'])),
                 _detailRow(
                   'Total Harga',
-                  formatCustomerPrice(order['total_price']),
+                  formatRupiah(rawOrder['total_price']),
                 ),
                 const SizedBox(height: 16),
                 Container(
@@ -180,7 +417,7 @@ class _OrdersPageState extends State<OrdersPage>
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              note,
+                              description,
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Colors.black54,
@@ -247,8 +484,9 @@ class _OrdersPageState extends State<OrdersPage>
     );
   }
 
-  Widget buildOrderCard(Map<String, dynamic> order) {
-    final status = customerOrderStatus(order);
+  Widget buildOrderCard(dynamic rawOrder) {
+    final rawStatus = _rawStatus(rawOrder);
+    final status = _statusLabel(rawStatus);
     final statusColor = getStatusColor(status);
 
     return Card(
@@ -260,7 +498,7 @@ class _OrdersPageState extends State<OrdersPage>
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => showOrderDetail(order),
+        onTap: () => showOrderDetail(rawOrder),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -286,7 +524,7 @@ class _OrdersPageState extends State<OrdersPage>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          customerOrderServiceName(order),
+                          _serviceName(rawOrder),
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 15,
@@ -294,7 +532,7 @@ class _OrdersPageState extends State<OrdersPage>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '#${order['id']}',
+                          _orderCode(rawOrder),
                           style: const TextStyle(
                             color: Colors.grey,
                             fontSize: 12,
@@ -321,7 +559,7 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    formatCustomerDate(order['created_at']),
+                    _formatDate(rawOrder['created_at']),
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black54,
@@ -335,7 +573,7 @@ class _OrdersPageState extends State<OrdersPage>
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    formatCustomerWeight(order['weight_kg']),
+                    _formatWeight(rawOrder['weight_kg']),
                     style: const TextStyle(
                       fontSize: 12,
                       color: Colors.black54,
@@ -377,7 +615,7 @@ class _OrdersPageState extends State<OrdersPage>
                     ),
                   ),
                   Text(
-                    formatCustomerPrice(order['total_price']),
+                    formatRupiah(rawOrder['total_price']),
                     style: TextStyle(
                       color: primaryBlue,
                       fontSize: 15,
@@ -396,76 +634,85 @@ class _OrdersPageState extends State<OrdersPage>
   Widget buildOrderList(int tabIndex) {
     final filteredOrders = getOrdersByTab(tabIndex);
 
-    if (widget.isLoading && widget.orders.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    if (widget.errorMessage != null && widget.orders.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                widget.errorMessage!,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              ElevatedButton(
-                onPressed: widget.onRefresh,
-                child: const Text('Coba lagi'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (filteredOrders.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: widget.onRefresh,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            SizedBox(
-              height: 320,
-              child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.receipt_long_outlined,
-                      size: 65,
-                      color: Colors.grey.shade400,
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Belum ada pesanan',
-                      style: TextStyle(
-                        color: Colors.grey,
-                        fontSize: 15,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+    Widget content;
+    if (isLoading && orders.isEmpty) {
+      content = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          SizedBox(
+            height: MediaQuery.of(context).size.height * 0.55,
+            child: Center(
+              child: CircularProgressIndicator(color: primaryBlue),
             ),
-          ],
-        ),
+          ),
+        ],
       );
-    }
-
-    return RefreshIndicator(
-      onRefresh: widget.onRefresh,
-      child: ListView.builder(
+    } else if (errorMessage != null && orders.isEmpty) {
+      content = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          SizedBox(height: MediaQuery.of(context).size.height * 0.15),
+          Center(
+            child: Column(
+              children: [
+                Text(
+                  'Gagal memuat pesanan: $errorMessage',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.red, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () => loadOrders(),
+                  child: const Text('Coba Lagi'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    } else if (filteredOrders.isEmpty) {
+      content = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          SizedBox(height: MediaQuery.of(context).size.height * 0.18),
+          Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.receipt_long_outlined,
+                  size: 65,
+                  color: Colors.grey.shade400,
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Belum ada pesanan',
+                  style: TextStyle(
+                    color: Colors.grey,
+                    fontSize: 15,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    } else {
+      content = ListView.builder(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
         itemCount: filteredOrders.length,
         itemBuilder: (context, index) {
           return buildOrderCard(filteredOrders[index]);
         },
-      ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => loadOrders(),
+      color: primaryBlue,
+      child: content,
     );
   }
 
@@ -485,6 +732,13 @@ class _OrdersPageState extends State<OrdersPage>
             fontWeight: FontWeight.bold,
           ),
         ),
+        actions: [
+          IconButton(
+            onPressed: () => loadOrders(),
+            icon: const Icon(Icons.refresh, color: Color(0xFF222222)),
+            tooltip: 'Muat ulang',
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           labelColor: primaryBlue,

@@ -1,120 +1,49 @@
 import 'package:flutter/material.dart';
 
-import '../repositories/customer_repository.dart';
-import '../utils/customer_order_formatters.dart';
-import 'orders_page.dart';
-import 'notification_page.dart';
+import '../core/api_client.dart';
+import '../repositories/auth_repository.dart';
 import 'laundry_tracking_page.dart';
+import 'login_page.dart';
+import 'notification_page.dart';
+import 'orders_page.dart';
 
 class HomePage extends StatefulWidget {
-  final Map<String, dynamic> user;
-  final CustomerRepository? customerRepository;
+  final Map user;
 
-  const HomePage({super.key, required this.user, this.customerRepository});
+  const HomePage({
+    super.key,
+    required this.user,
+  });
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+class _HomePageState extends State<HomePage> {
   static const Color primary = Color(0xFF00658F);
   static const Color background = Color(0xFFF6FAFF);
   static const Color dark = Color(0xFF021E2D);
   static const Color grey = Color(0xFF40484E);
 
+  final ApiClient _apiClient = ApiClient();
+  final AuthRepository _authRepository = AuthRepository();
+  final GlobalKey<OrdersPageState> _ordersPageKey =
+      GlobalKey<OrdersPageState>();
+
   int selectedIndex = 0;
-  late final CustomerRepository _customerRepository =
-      widget.customerRepository ?? CustomerRepository();
-  List<Map<String, dynamic>> _orders = [];
-  List<Map<String, dynamic>> _services = [];
-  bool _isLoading = true;
-  bool _isRequestRunning = false;
-  String? _loadError;
+  bool isLoadingOrders = true;
+  String? ordersError;
+  List userOrders = [];
 
-  String get customerName => widget.user['name']?.toString() ?? 'Pelanggan';
+  String get customerName =>
+      widget.user['name']?.toString().trim().isNotEmpty == true
+          ? widget.user['name'].toString()
+          : 'Pelanggan';
 
-  String get customerPhone => widget.user['phone']?.toString() ?? '-';
-
-  Map<String, dynamic>? get activeOrder {
-    for (final order in _orders) {
-      if (!{'Selesai', 'Diambil'}.contains(customerOrderStatus(order))) {
-        return order;
-      }
-    }
-
-    return null;
-  }
-
-  List<Map<String, dynamic>> get completedOrders => _orders
-      .where(
-        (order) => {'Selesai', 'Diambil'}.contains(customerOrderStatus(order)),
-      )
-      .toList();
-
-  double get activeWeight => _orders
-      .where(
-        (order) => !{'Selesai', 'Diambil'}.contains(customerOrderStatus(order)),
-      )
-      .fold<double>(
-        0,
-        (total, order) =>
-            total + ((order['weight_kg'] as num?)?.toDouble() ?? 0),
-      );
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _loadDashboard();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _loadDashboard();
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  Future<void> _loadDashboard() async {
-    if (_isRequestRunning) return;
-    _isRequestRunning = true;
-
-    if (!_isLoading) {
-      setState(() {
-        _isLoading = true;
-        _loadError = null;
-      });
-    }
-
-    try {
-      final results = await Future.wait([
-        _customerRepository.getOrders(),
-        _customerRepository.getServices(),
-      ]);
-
-      if (!mounted) return;
-      setState(() {
-        _orders = results[0];
-        _services = results[1];
-        _isLoading = false;
-        _loadError = null;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        _loadError = error.toString().replaceFirst('Exception: ', '');
-      });
-    } finally {
-      _isRequestRunning = false;
-    }
-  }
+  String get customerPhone =>
+      widget.user['phone']?.toString().trim().isNotEmpty == true
+          ? widget.user['phone'].toString()
+          : '-';
 
   String get currentDate {
     final now = DateTime.now();
@@ -137,10 +66,247 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return '${now.day} ${months[now.month - 1]} ${now.year}';
   }
 
-  void openTracking(Map<String, dynamic> order) {
+  @override
+  void initState() {
+    super.initState();
+    _loadUserOrders();
+  }
+
+  Future<void> _loadUserOrders() async {
+    setState(() {
+      isLoadingOrders = true;
+      ordersError = null;
+    });
+
+    try {
+      final response = await _apiClient.get(
+        'orders/me',
+        authenticated: true,
+      );
+
+      final rawList = response['data'];
+      final parsedOrders = [];
+      if (rawList is List) {
+        for (final item in rawList) {
+          if (item is Map) {
+            parsedOrders.add(Map.from(item));
+          }
+        }
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        userOrders = parsedOrders;
+        isLoadingOrders = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        ordersError = e.toString().replaceFirst('Exception: ', '');
+        isLoadingOrders = false;
+      });
+    }
+  }
+
+  bool _isCompletedOrder(dynamic rawOrder) {
+    if (rawOrder is! Map) return false;
+    final order = Map<String, dynamic>.from(rawOrder);
+    final status =
+        (order['status'] ?? order['current_status'] ?? '')
+            .toString()
+            .toLowerCase();
+
+    return status == 'completed' ||
+        status == 'picked_up' ||
+        status == 'done' ||
+        status == 'selesai' ||
+        status.contains('selesai') ||
+        status.contains('diambil') ||
+        order['picked_up_at'] != null;
+  }
+
+  List get _activeOrders =>
+      userOrders.where((order) => !_isCompletedOrder(order)).toList();
+
+  List get _completedOrders =>
+      userOrders.where((order) => _isCompletedOrder(order)).toList();
+
+  Map? get _primaryActiveOrder =>
+      _activeOrders.isNotEmpty ? _activeOrders.first : null;
+
+  double _parseWeight(dynamic rawWeight) {
+    if (rawWeight == null) return 0;
+    if (rawWeight is num) return rawWeight.toDouble();
+    final cleaned = rawWeight
+        .toString()
+        .replaceAll(RegExp(r'[^0-9.,]'), '')
+        .replaceAll(',', '.');
+    return double.tryParse(cleaned) ?? 0;
+  }
+
+  String _formatWeight(double kg) {
+    final isWhole = kg % 1 == 0;
+    return isWhole ? '${kg.toInt()} kg' : '${kg.toStringAsFixed(1)} kg';
+  }
+
+  String _formatRupiah(dynamic rawPrice) {
+    final numValue = rawPrice is num
+        ? rawPrice.toInt()
+        : int.tryParse(
+              (rawPrice ?? '0')
+                  .toString()
+                  .replaceAll(RegExp(r'[^0-9-]'), ''),
+            ) ??
+            0;
+
+    final formatted = numValue.toString().replaceAllMapped(
+          RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+          (match) => '${match[1]}.',
+        );
+
+    return 'Rp $formatted';
+  }
+
+  String _formatDateLabel(dynamic isoDate) {
+    if (isoDate == null) return '-';
+    final parsed = DateTime.tryParse(isoDate.toString())?.toLocal();
+    if (parsed == null) return isoDate.toString();
+
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+
+    return '${parsed.day} ${months[parsed.month - 1]} ${parsed.year}';
+  }
+
+  int _progressStepFromStatus(String rawStatus) {
+    final status = rawStatus
+        .toLowerCase()
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .trim();
+
+    if (status.contains('selesai') ||
+        status.contains('completed') ||
+        status.contains('diambil') ||
+        status.contains('picked up')) {
+      return 4;
+    }
+
+    if (status.contains('setrika') ||
+        status.contains('iron') ||
+        status.contains('siap') ||
+        status.contains('ready')) {
+      return 3;
+    }
+
+    if (status.contains('cuci') ||
+        status.contains('wash') ||
+        status.contains('kering') ||
+        status.contains('dry')) {
+      return 2;
+    }
+
+    return 1;
+  }
+
+  String _formatStatusLabel(String rawStatus) {
+    final status = rawStatus
+        .toLowerCase()
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .trim();
+
+    if (status.isEmpty) return 'Diproses';
+    if (status.contains('menunggu') ||
+        status.contains('pending') ||
+        status.contains('waiting')) {
+      return 'Menunggu Konfirmasi';
+    }
+    if (status.contains('diterima') || status.contains('received')) {
+      return 'Diterima';
+    }
+    if (status.contains('cuci') || status.contains('wash')) {
+      return 'Sedang Dicuci';
+    }
+    if (status.contains('kering') || status.contains('dry')) {
+      return 'Sedang Dikeringkan';
+    }
+    if (status.contains('setrika') || status.contains('iron')) {
+      return 'Sedang Disetrika';
+    }
+    if (status.contains('siap') || status.contains('ready')) {
+      return 'Siap Diambil';
+    }
+    if (status.contains('diambil') || status.contains('picked up')) {
+      return 'Selesai (Diambil)';
+    }
+    if (status.contains('selesai') ||
+        status.contains('completed') ||
+        status.contains('done')) {
+      return 'Selesai';
+    }
+
+    return rawStatus.replaceAll('_', ' ');
+  }
+
+  String _serviceName(Map order) {
+    final serviceObj = order['service'];
+    if (serviceObj is Map && serviceObj['name'] != null) {
+      return serviceObj['name'].toString();
+    }
+    if (order['service_name'] != null) {
+      return order['service_name'].toString();
+    }
+    return 'Layanan Laundry';
+  }
+
+  String _orderCode(Map order) {
+    if (order['order_number'] != null &&
+        order['order_number'].toString().isNotEmpty) {
+      return order['order_number'].toString();
+    }
+    if (order['code'] != null && order['code'].toString().isNotEmpty) {
+      return order['code'].toString();
+    }
+    return '#${order['id'] ?? '-'}';
+  }
+
+  void openTracking(Map order) {
+    final rawStatus =
+        (order['status'] ?? order['current_status'] ?? '').toString();
+
+    final trackingOrder = {
+      'id': _orderCode(order),
+      'service': _serviceName(order),
+      'weight': _formatWeight(_parseWeight(order['weight_kg'])),
+      'price': order['total_price'] ?? 0,
+      'date': _formatDateLabel(order['created_at']),
+      'status': _formatStatusLabel(rawStatus),
+      'step': _progressStepFromStatus(rawStatus),
+      'raw': order,
+    };
+
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => LaundryTrackingPage(order: order)),
+      MaterialPageRoute(
+        builder: (_) => LaundryTrackingPage(
+          order: trackingOrder,
+        ),
+      ),
     );
   }
 
@@ -149,27 +315,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final pages = [
       _buildHomeContent(),
       OrdersPage(
-        orders: _orders,
-        isLoading: _isLoading,
-        errorMessage: _loadError,
-        onRefresh: _loadDashboard,
+        key: _ordersPageKey,
+        isActiveTab: selectedIndex == 1,
       ),
-      NotificationPage(
-        orders: _orders,
-        isLoading: _isLoading,
-        errorMessage: _loadError,
-        onRefresh: _loadDashboard,
-      ),
+      const NotificationPage(),
       _buildProfileContent(),
     ];
 
     return Scaffold(
       backgroundColor: background,
-
       body: SafeArea(
-        child: IndexedStack(index: selectedIndex, children: pages),
+        child: IndexedStack(
+          index: selectedIndex,
+          children: pages,
+        ),
       ),
-
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
         currentIndex: selectedIndex,
@@ -177,8 +337,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           setState(() {
             selectedIndex = index;
           });
-          if (index < 3) {
-            _loadDashboard();
+          if (index == 0 || index == 3) {
+            _loadUserOrders();
+          } else if (index == 1) {
+            _ordersPageKey.currentState?.loadOrders(silent: true);
           }
         },
         selectedItemColor: primary,
@@ -209,16 +371,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // =========================
-  // HOME CONTENT
-  // =========================
-
   Widget _buildHomeContent() {
-    final order = activeOrder;
-    final activeOrders = _orders.length - completedOrders.length;
+    final activeOrder = _primaryActiveOrder;
+    final activeCount = _activeOrders.length;
+    final activeWeight = _activeOrders.fold<double>(
+      0,
+      (sum, item) => sum + _parseWeight(item['weight_kg']),
+    );
+    final completedCount = _completedOrders.length;
+    final recentOrders = userOrders.take(3).toList();
 
     return RefreshIndicator(
-      onRefresh: _loadDashboard,
+      onRefresh: _loadUserOrders,
+      color: primary,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 25),
@@ -239,10 +404,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   child: const Row(
                     children: [
-                      Icon(Icons.circle, size: 8, color: primary),
+                      Icon(
+                        Icons.circle,
+                        size: 8,
+                        color: primary,
+                      ),
                       SizedBox(width: 6),
                       Text(
-                        'Akun Pelanggan',
+                        'Pelanggan Aktif',
                         style: TextStyle(
                           fontSize: 11,
                           color: primary,
@@ -252,25 +421,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      currentDate,
-                      style: const TextStyle(color: grey, fontSize: 11),
-                    ),
-                    IconButton(
-                      tooltip: 'Muat ulang data',
-                      onPressed: _loadDashboard,
-                      icon: const Icon(Icons.refresh, size: 20),
-                    ),
-                  ],
+                Text(
+                  currentDate,
+                  style: const TextStyle(
+                    color: grey,
+                    fontSize: 11,
+                  ),
                 ),
               ],
             ),
-
             const SizedBox(height: 22),
-
             Text(
               'Halo, $customerName 👋',
               style: const TextStyle(
@@ -279,43 +439,112 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 color: dark,
               ),
             ),
-
             const SizedBox(height: 6),
-
             const Text(
               'Pakaian Anda dirawat dengan higienis & rapi.',
-              style: TextStyle(color: grey, fontSize: 14),
+              style: TextStyle(
+                color: grey,
+                fontSize: 14,
+              ),
             ),
-
             const SizedBox(height: 22),
-
-            if (_isLoading)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(32),
-                  child: CircularProgressIndicator(),
+            if (isLoadingOrders && userOrders.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: const Center(
+                  child: CircularProgressIndicator(color: primary),
                 ),
               )
-            else if (_loadError != null)
-              _buildLoadError()
-            else if (order != null)
-              _buildActiveOrderCard(order)
-            else
-              _buildNoActiveOrder(),
-
-            const SizedBox(height: 22),
-
-            // STATISTICS
+            else if (ordersError != null && userOrders.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Gagal memuat data pesanan: $ordersError',
+                      style: const TextStyle(
+                        color: Colors.red,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextButton(
+                      onPressed: _loadUserOrders,
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+              )
+            else if (activeOrder != null) ...[
+              _buildActiveOrderCard(activeOrder),
+              const SizedBox(height: 22),
+            ] else ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'PESANAN AKTIF',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: primary,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Belum ada cucian yang sedang diproses',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: dark,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Halo $customerName, pesanan baru kamu akan tampil otomatis di sini.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: grey,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+            ],
             Row(
               children: [
                 Expanded(
                   child: _statCard(
                     icon: Icons.local_laundry_service,
                     title: 'Cucian Aktif',
-                    value: _isLoading ? 'Memuat...' : '$activeOrders Pesanan',
-                    subtitle: _isLoading
-                        ? 'Memuat data pesanan'
-                        : '${activeWeight.toStringAsFixed(1)} kg diproses',
+                    value: '$activeCount Pesanan',
+                    subtitle: '${_formatWeight(activeWeight)} diproses',
                     color: const Color(0xFFB0E1FD),
                   ),
                 ),
@@ -324,25 +553,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   child: _statCard(
                     icon: Icons.check_circle_outline,
                     title: 'Total Selesai',
-                    value: _isLoading
-                        ? 'Memuat...'
-                        : '${completedOrders.length} Pesanan',
-                    subtitle: _isLoading
-                        ? 'Memuat data pesanan'
-                        : '${_orders.length} total pesanan',
+                    value: '$completedCount Selesai',
+                    subtitle: 'Selalu wangi',
                     color: const Color(0xFFD4EBFF),
                   ),
                 ),
               ],
             ),
-
             const SizedBox(height: 22),
-
-            _buildServicesSection(),
-
-            const SizedBox(height: 22),
-
-            // HYGIENE INFORMATION
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(15),
@@ -352,7 +570,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               child: const Row(
                 children: [
-                  Icon(Icons.verified_user_outlined, color: primary, size: 35),
+                  Icon(
+                    Icons.verified_user_outlined,
+                    color: primary,
+                    size: 35,
+                  ),
                   SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -369,7 +591,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         SizedBox(height: 5),
                         Text(
                           'Pencucian 1 mesin 1 pelanggan + air bersih untuk menjaga kebersihan pakaian.',
-                          style: TextStyle(color: grey, fontSize: 11),
+                          style: TextStyle(
+                            color: grey,
+                            fontSize: 11,
+                          ),
                         ),
                       ],
                     ),
@@ -377,10 +602,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-
             const SizedBox(height: 24),
-
-            // LAST ORDERS
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -397,7 +619,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     setState(() {
                       selectedIndex = 1;
                     });
-                    _loadDashboard();
+                    _ordersPageKey.currentState?.loadOrders(silent: true);
                   },
                   child: const Text(
                     'Lihat Semua',
@@ -409,27 +631,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
               ],
             ),
-
             const SizedBox(height: 8),
-
-            if (!_isLoading && _loadError == null && _orders.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(child: Text('Belum ada pesanan.')),
+            if (recentOrders.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: const Text(
+                  'Belum ada riwayat pesanan untuk akun ini.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: grey,
+                    fontSize: 12,
+                  ),
+                ),
               )
             else
-              for (final order in _orders.take(2)) ...[
-                _orderCard(order: order),
-                const SizedBox(height: 12),
-              ],
+              ...recentOrders.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final order = entry.value;
+                final rawStatus =
+                    (order['status'] ?? order['current_status'] ?? '')
+                        .toString();
+                final weightText =
+                    _formatWeight(_parseWeight(order['weight_kg']));
+                final dateText = _formatDateLabel(
+                  order['picked_up_at'] ?? order['created_at'],
+                );
 
+                return Column(
+                  children: [
+                    if (idx > 0) const SizedBox(height: 12),
+                    _orderCard(
+                      orderId: _orderCode(order),
+                      status: _formatStatusLabel(rawStatus),
+                      service: _serviceName(order),
+                      detail: '$weightText • $dateText',
+                      price: _formatRupiah(order['total_price']),
+                    ),
+                  ],
+                );
+              }),
             const SizedBox(height: 18),
-
             const Center(
               child: Text(
                 'Status diperbarui oleh admin SESARANA.',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: grey, fontSize: 11),
+                style: TextStyle(
+                  color: grey,
+                  fontSize: 11,
+                ),
               ),
             ),
           ],
@@ -438,62 +692,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildLoadError() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        children: [
-          const Icon(Icons.cloud_off_outlined, color: grey, size: 32),
-          const SizedBox(height: 8),
-          Text(
-            _loadError ?? 'Data tidak dapat dimuat.',
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: grey),
-          ),
-          const SizedBox(height: 10),
-          TextButton(onPressed: _loadDashboard, child: const Text('Coba lagi')),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNoActiveOrder() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: const Column(
-        children: [
-          Icon(Icons.local_laundry_service_outlined, color: primary, size: 34),
-          SizedBox(height: 8),
-          Text(
-            'Belum ada cucian yang sedang diproses.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: grey),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActiveOrderCard(Map<String, dynamic> order) {
-    final status = customerOrderStatus(order);
-    final completionTime = order['estimated_completion_at'];
-    final statusStep = switch (status) {
-      'Diterima' => 1,
-      'Dicuci' => 2,
-      'Setrika' => 3,
-      'Selesai' || 'Diambil' => 4,
-      _ => 1,
-    };
+  Widget _buildActiveOrderCard(Map activeOrder) {
+    final rawStatus =
+        (activeOrder['status'] ?? activeOrder['current_status'] ?? '')
+            .toString();
+    final statusLabel = _formatStatusLabel(rawStatus);
+    final step = _progressStepFromStatus(rawStatus);
+    final weightText = _formatWeight(_parseWeight(activeOrder['weight_kg']));
+    final estimatedText = activeOrder['estimated_completion_at'] != null
+        ? _formatDateLabel(activeOrder['estimated_completion_at'])
+        : 'Menunggu estimasi admin';
 
     return Container(
       width: double.infinity,
@@ -523,12 +731,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              _statusBadge(status),
+              _statusBadge(statusLabel),
             ],
           ),
           const SizedBox(height: 16),
           Text(
-            '#${order['id']}',
+            _orderCode(activeOrder),
             style: const TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.bold,
@@ -537,7 +745,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 7),
           Text(
-            customerOrderServiceName(order),
+            _serviceName(activeOrder),
             style: const TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
@@ -546,11 +754,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 5),
           Text(
-            formatCustomerWeight(order['weight_kg']),
-            style: const TextStyle(fontSize: 12, color: grey),
+            '${_formatRupiah(activeOrder['total_price'])} • $weightText',
+            style: const TextStyle(
+              fontSize: 12,
+              color: grey,
+            ),
           ),
           const SizedBox(height: 22),
-          _buildProgress(statusStep),
+          _buildProgress(activeStep: step),
           const SizedBox(height: 20),
           Container(
             padding: const EdgeInsets.all(12),
@@ -560,7 +771,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
             child: Row(
               children: [
-                const Icon(Icons.access_time, color: primary, size: 23),
+                const Icon(
+                  Icons.access_time,
+                  color: primary,
+                  size: 23,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -568,13 +783,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     children: [
                       const Text(
                         'Estimasi Selesai',
-                        style: TextStyle(fontSize: 11, color: grey),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: grey,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        completionTime == null
-                            ? 'Belum ditentukan'
-                            : formatCustomerDateTime(completionTime),
+                        estimatedText,
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.bold,
@@ -592,11 +808,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             width: double.infinity,
             height: 46,
             child: ElevatedButton.icon(
-              onPressed: () => openTracking(order),
-              icon: const Icon(Icons.location_searching),
+              onPressed: () => openTracking(activeOrder),
+              icon: const Icon(
+                Icons.location_searching,
+              ),
               label: const Text(
                 'Lacak Progres',
-                style: TextStyle(fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: primary,
@@ -612,410 +832,369 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildServicesSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Layanan Tersedia',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-            color: dark,
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (_isLoading)
-          const Center(child: CircularProgressIndicator())
-        else if (_loadError != null)
-          Text(_loadError!, style: const TextStyle(color: grey))
-        else if (_services.isEmpty)
-          const Text(
-            'Belum ada layanan yang tersedia.',
-            style: TextStyle(color: grey),
-          )
-        else
-          for (final service in _services)
+  Widget _buildProfileContent() {
+    final rawAddress = widget.user['address']?.toString().trim();
+    final address = (rawAddress == null || rawAddress.isEmpty)
+        ? 'Belum diisi'
+        : rawAddress;
+
+    final rawGender = widget.user['gender']?.toString().toUpperCase();
+    final gender = rawGender == 'P' || rawGender == 'FEMALE'
+        ? 'Perempuan'
+        : rawGender == 'L' || rawGender == 'MALE'
+            ? 'Laki-laki'
+            : 'Belum diisi';
+
+    final totalOrdersCount = userOrders.length;
+    final totalWeightKg = userOrders.fold<double>(
+      0,
+      (sum, item) => sum + _parseWeight(item['weight_kg']),
+    );
+    final pointReward =
+        (widget.user['points'] ?? widget.user['point_reward'] ?? 0)
+            .toString();
+
+    return RefreshIndicator(
+      onRefresh: _loadUserOrders,
+      color: primary,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 30),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Profil Pelanggan',
+                  style: TextStyle(
+                    color: dark,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD4EBFF),
+                    borderRadius: BorderRadius.circular(25),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(
+                        Icons.verified,
+                        size: 15,
+                        color: primary,
+                      ),
+                      SizedBox(width: 5),
+                      Text(
+                        'Terverifikasi',
+                        style: TextStyle(
+                          color: primary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
             Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(15),
+              padding: const EdgeInsets.all(17),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    service['name']?.toString() ?? 'Layanan',
-                    style: const TextStyle(
-                      color: dark,
-                      fontWeight: FontWeight.bold,
-                    ),
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.04),
+                    blurRadius: 10,
                   ),
-                  if (service['description'] != null) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      service['description'].toString(),
-                      style: const TextStyle(color: grey, fontSize: 12),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Text(
-                    '${formatCustomerPrice(service['price_per_kg'])}/kg • '
-                    '${service['estimated_duration_hours'] ?? '-'} jam',
-                    style: const TextStyle(
-                      color: primary,
-                      fontWeight: FontWeight.w600,
+                ],
+              ),
+              child: Row(
+                children: [
+                  Stack(
+                    children: [
+                      const CircleAvatar(
+                        radius: 34,
+                        backgroundColor: Color(0xFFD4EBFF),
+                        child: Icon(
+                          Icons.person,
+                          size: 40,
+                          color: primary,
+                        ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: const BoxDecoration(
+                            color: Colors.green,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.check,
+                            size: 12,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          customerName,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: dark,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          customerPhone,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: grey,
+                          ),
+                        ),
+                        const SizedBox(height: 7),
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.verified,
+                              size: 14,
+                              color: primary,
+                            ),
+                            SizedBox(width: 5),
+                            Text(
+                              'Pelanggan SESARANA',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
-      ],
-    );
-  }
-
-  // =========================
-  // PROFILE CONTENT
-  // =========================
-
-  Widget _buildProfileContent() {
-    final address = widget.user['address']?.toString() ?? 'Belum diisi';
-
-    final gender = widget.user['gender']?.toString() == 'P'
-        ? 'Perempuan'
-        : widget.user['gender']?.toString() == 'L'
-        ? 'Laki-laki'
-        : 'Belum diisi';
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 30),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // HEADER
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Profil Pelanggan',
-                style: TextStyle(
-                  color: dark,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                _profileStat('$totalOrdersCount', 'Total Pesanan'),
+                const SizedBox(width: 9),
+                _profileStat(_formatWeight(totalWeightKg), 'Total Cucian'),
+                const SizedBox(width: 9),
+                _profileStat(pointReward, 'Point Reward'),
+              ],
+            ),
+            const SizedBox(height: 22),
+            _profileSection(
+              title: 'Informasi Kontak & Pengiriman',
+              children: [
+                _profileDetail(
+                  Icons.phone_outlined,
+                  'Nomor Telepon',
+                  customerPhone,
                 ),
+                _profileDetail(
+                  Icons.location_on_outlined,
+                  'Alamat Antar-Jemput',
+                  address,
+                ),
+                _profileDetail(
+                  Icons.store_outlined,
+                  'Outlet Langganan',
+                  'SESARANA Laundry',
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            _profileSection(
+              title: 'Informasi Pribadi',
+              children: [
+                _profileDetail(
+                  Icons.person_outline,
+                  'Nama Lengkap',
+                  customerName,
+                ),
+                _profileDetail(
+                  Icons.wc_outlined,
+                  'Jenis Kelamin',
+                  gender,
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            _profileSection(
+              title: 'Preferensi & Bantuan',
+              children: [
+                _profileMenu(
+                  Icons.notifications_active_outlined,
+                  'Notifikasi WhatsApp & Aplikasi',
+                  'Aktif',
+                  onTap: () {},
+                ),
+                _profileMenu(
+                  Icons.help_outline,
+                  'Bantuan & FAQ Laundry',
+                  'Panduan penggunaan layanan',
+                  onTap: () => _showProfileInfo(
+                    'Bantuan & FAQ',
+                    'Hubungi petugas SESARANA untuk mendapatkan bantuan.',
+                  ),
+                ),
+                _profileMenu(
+                  Icons.support_agent,
+                  'Hubungi Customer Care Outlet',
+                  'Layanan bantuan pelanggan',
+                  onTap: () => _showProfileInfo(
+                    'Customer Care',
+                    'Silakan hubungi petugas outlet SESARANA.',
+                  ),
+                ),
+                _profileMenu(
+                  Icons.security_outlined,
+                  'Syarat & Kebijakan Layanan',
+                  '',
+                  onTap: () => _showProfileInfo(
+                    'Syarat & Kebijakan',
+                    'Informasi ketentuan layanan SESARANA.',
+                  ),
+                ),
+                _profileMenu(
+                  Icons.info_outline,
+                  'Tentang Aplikasi SESARANA',
+                  'v1.2.0',
+                  onTap: () => _showProfileInfo(
+                    'Tentang SESARANA',
+                    'Aplikasi layanan laundry SESARANA.',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEBF5FF),
+                borderRadius: BorderRadius.circular(13),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD4EBFF),
-                  borderRadius: BorderRadius.circular(25),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.verified, size: 15, color: primary),
-                    SizedBox(width: 5),
-                    Text(
-                      'Pelanggan',
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    color: primary,
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Pembaruan data pribadi dapat dilakukan dengan mengonfirmasi ke kasir laundry saat kunjungan berikutnya demi keamanan pesanan Anda.',
                       style: TextStyle(
-                        color: primary,
+                        color: Color(0xFF33647C),
                         fontSize: 11,
-                        fontWeight: FontWeight.bold,
+                        height: 1.6,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
-          ),
-
-          const SizedBox(height: 20),
-
-          // PROFILE CARD
-          Container(
-            padding: const EdgeInsets.all(17),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.04),
-                  blurRadius: 10,
-                ),
-              ],
             ),
-            child: Row(
-              children: [
-                Stack(
-                  children: [
-                    const CircleAvatar(
-                      radius: 34,
-                      backgroundColor: Color(0xFFD4EBFF),
-                      child: Icon(Icons.person, size: 40, color: primary),
-                    ),
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: const BoxDecoration(
-                          color: Colors.green,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.check,
-                          size: 12,
-                          color: Colors.white,
-                        ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton.icon(
+                onPressed: () async {
+                  final confirm = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Keluar Akun'),
+                      content: const Text(
+                        'Apakah kamu yakin ingin keluar dari akun SESARANA?',
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        customerName,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: dark,
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Batal'),
                         ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        customerPhone,
-                        style: const TextStyle(fontSize: 13, color: grey),
-                      ),
-                      const SizedBox(height: 7),
-                      const Row(
-                        children: [
-                          Icon(Icons.verified, size: 14, color: primary),
-                          SizedBox(width: 5),
-                          Text(
-                            'Pelanggan SESARANA',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: primary,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text(
+                            'Keluar',
+                            style: TextStyle(color: Colors.red),
                           ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
-          // STATISTICS
-          Row(
-            children: [
-              _profileStat('—', 'Total Pesanan'),
-              const SizedBox(width: 9),
-              _profileStat('— kg', 'Total Cucian'),
-              const SizedBox(width: 9),
-              _profileStat('—', 'Point Reward'),
-            ],
-          ),
-
-          const SizedBox(height: 22),
-
-          // CONTACT INFORMATION
-          _profileSection(
-            title: 'Informasi Kontak & Pengiriman',
-            children: [
-              _profileDetail(
-                Icons.phone_outlined,
-                'Nomor Telepon',
-                customerPhone,
-              ),
-              _profileDetail(
-                Icons.location_on_outlined,
-                'Alamat Antar-Jemput',
-                address,
-              ),
-              _profileDetail(
-                Icons.store_outlined,
-                'Outlet Langganan',
-                'SESARANA Laundry',
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 20),
-
-          // PERSONAL INFORMATION
-          _profileSection(
-            title: 'Informasi Pribadi',
-            children: [
-              _profileDetail(
-                Icons.person_outline,
-                'Nama Lengkap',
-                customerName,
-              ),
-              _profileDetail(Icons.wc_outlined, 'Jenis Kelamin', gender),
-            ],
-          ),
-
-          const SizedBox(height: 20),
-
-          // PREFERENCES
-          _profileSection(
-            title: 'Preferensi & Bantuan',
-            children: [
-              _profileMenu(
-                Icons.notifications_active_outlined,
-                'Notifikasi WhatsApp & Aplikasi',
-                'Aktif',
-                onTap: () {},
-              ),
-              _profileMenu(
-                Icons.help_outline,
-                'Bantuan & FAQ Laundry',
-                'Panduan penggunaan layanan',
-                onTap: () => _showProfileInfo(
-                  'Bantuan & FAQ',
-                  'Hubungi petugas SESARANA untuk mendapatkan bantuan.',
-                ),
-              ),
-              _profileMenu(
-                Icons.support_agent,
-                'Hubungi Customer Care Outlet',
-                'Layanan bantuan pelanggan',
-                onTap: () => _showProfileInfo(
-                  'Customer Care',
-                  'Silakan hubungi petugas outlet SESARANA.',
-                ),
-              ),
-              _profileMenu(
-                Icons.security_outlined,
-                'Syarat & Kebijakan Layanan',
-                '',
-                onTap: () => _showProfileInfo(
-                  'Syarat & Kebijakan',
-                  'Informasi ketentuan layanan SESARANA.',
-                ),
-              ),
-              _profileMenu(
-                Icons.info_outline,
-                'Tentang Aplikasi SESARANA',
-                'v1.2.0',
-                onTap: () => _showProfileInfo(
-                  'Tentang SESARANA',
-                  'Aplikasi layanan laundry SESARANA.',
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 20),
-
-          // INFORMATION NOTICE
-          Container(
-            padding: const EdgeInsets.all(15),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEBF5FF),
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: const Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.info_outline, color: primary),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Pembaruan data pribadi dapat dilakukan dengan mengonfirmasi ke kasir laundry saat kunjungan berikutnya demi keamanan pesanan Anda.',
-                    style: TextStyle(
-                      color: Color(0xFF33647C),
-                      fontSize: 11,
-                      height: 1.6,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          // LOGOUT
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: ElevatedButton.icon(
-              onPressed: () async {
-                final confirm = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('Keluar Akun'),
-                    content: const Text(
-                      'Apakah kamu yakin ingin keluar dari akun SESARANA?',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('Batal'),
-                      ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text(
-                          'Keluar',
-                          style: TextStyle(color: Colors.red),
                         ),
-                      ),
-                    ],
-                  ),
-                );
+                      ],
+                    ),
+                  );
 
-                if (confirm == true && mounted) {
-                  // Hubungkan dengan fungsi logout
-                  // yang sudah kamu gunakan di aplikasi.
-                  setState(() {
-                    selectedIndex = 0;
-                  });
-                }
-              },
-              icon: const Icon(Icons.logout),
-              label: const Text(
-                'Keluar Akun',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFDAD6),
-                foregroundColor: const Color(0xFF93000A),
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  if (confirm == true && mounted) {
+                    try {
+                      await _authRepository.logout();
+                    } catch (_) {
+                      await _authRepository.tokenStorage.deleteToken();
+                    }
+
+                    if (!mounted) return;
+
+                    Navigator.of(context).pushAndRemoveUntil(
+                      MaterialPageRoute(builder: (_) => const LoginPage()),
+                      (route) => false,
+                    );
+                  }
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text(
+                  'Keluar Akun',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFFDAD6),
+                  foregroundColor: const Color(0xFF93000A),
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
             ),
-          ),
-
-          const SizedBox(height: 15),
-
-          const Center(
-            child: Text(
-              'SESARANA Laundry',
-              style: TextStyle(color: Colors.grey, fontSize: 11),
+            const SizedBox(height: 15),
+            const Center(
+              child: Text(
+                'SESARANA Laundry',
+                style: TextStyle(
+                  color: Colors.grey,
+                  fontSize: 11,
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  // PROFILE STATISTIC
   Widget _profileStat(String value, String label) {
     return Expanded(
       child: Container(
@@ -1040,7 +1219,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Text(
               label,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: grey, fontSize: 10),
+              style: const TextStyle(
+                color: grey,
+                fontSize: 10,
+              ),
             ),
           ],
         ),
@@ -1048,7 +1230,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // PROFILE SECTION
   Widget _profileSection({
     required String title,
     required List<Widget> children,
@@ -1078,8 +1259,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // PROFILE DETAIL
-  Widget _profileDetail(IconData icon, String title, String value) {
+  Widget _profileDetail(
+    IconData icon,
+    String title,
+    String value,
+  ) {
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 10),
@@ -1096,7 +1280,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(color: grey, fontSize: 11)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: grey,
+                    fontSize: 11,
+                  ),
+                ),
                 const SizedBox(height: 5),
                 Text(
                   value,
@@ -1114,7 +1304,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // PROFILE MENU
   Widget _profileMenu(
     IconData icon,
     String title,
@@ -1126,7 +1315,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 15),
         decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+          border: Border(
+            bottom: BorderSide(
+              color: Colors.grey.shade200,
+            ),
+          ),
         ),
         child: Row(
           children: [
@@ -1136,7 +1329,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 color: const Color(0xFFEBF5FF),
                 borderRadius: BorderRadius.circular(9),
               ),
-              child: Icon(icon, color: primary, size: 22),
+              child: Icon(
+                icon,
+                color: primary,
+                size: 22,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1155,13 +1352,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     const SizedBox(height: 4),
                     Text(
                       subtitle,
-                      style: const TextStyle(color: grey, fontSize: 11),
+                      style: const TextStyle(
+                        color: grey,
+                        fontSize: 11,
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right, color: Colors.grey),
+            const Icon(
+              Icons.chevron_right,
+              color: Colors.grey,
+            ),
           ],
         ),
       ),
@@ -1184,54 +1387,54 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // =========================
-  // PROGRESS
-  // =========================
-
-  Widget _buildProgress(int currentStep) {
-    const labels = ['Diterima', 'Dicuci', 'Disetrika', 'Selesai'];
+  Widget _buildProgress({required int activeStep}) {
+    const labels = [
+      'Diterima',
+      'Dicuci',
+      'Disetrika',
+      'Selesai',
+    ];
 
     return Row(
-      children: List.generate(4, (index) {
-        final completed = index < currentStep;
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: List.generate(labels.length * 2 - 1, (idx) {
+        if (idx.isOdd) {
+          final stepBefore = (idx ~/ 2) + 1;
+          final isLineActive = stepBefore < activeStep;
+          return Expanded(
+            child: Container(
+              height: 2.5,
+              margin: const EdgeInsets.only(top: 9),
+              color: isLineActive ? primary : Colors.grey.shade300,
+            ),
+          );
+        }
 
-        return Expanded(
-          child: Row(
+        final stepIndex = idx ~/ 2;
+        final completed = (stepIndex + 1) <= activeStep;
+
+        return SizedBox(
+          width: 56,
+          child: Column(
             children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    Icon(
-                      completed
-                          ? Icons.check_circle
-                          : Icons.radio_button_unchecked,
-                      size: 20,
-                      color: completed ? primary : Colors.grey.shade300,
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      labels[index],
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 9,
-                        color: completed ? primary : grey,
-                        fontWeight: completed
-                            ? FontWeight.bold
-                            : FontWeight.normal,
-                      ),
-                    ),
-                  ],
+              Icon(
+                completed
+                    ? Icons.check_circle
+                    : Icons.radio_button_unchecked,
+                size: 20,
+                color: completed ? primary : Colors.grey.shade300,
+              ),
+              const SizedBox(height: 5),
+              Text(
+                labels[stepIndex],
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 9,
+                  color: completed ? primary : grey,
+                  fontWeight:
+                      completed ? FontWeight.bold : FontWeight.normal,
                 ),
               ),
-              if (index != 3)
-                Container(
-                  width: 7,
-                  height: 2,
-                  margin: const EdgeInsets.only(bottom: 18),
-                  color: index < currentStep - 1
-                      ? primary
-                      : Colors.grey.shade300,
-                ),
             ],
           ),
         );
@@ -1239,13 +1442,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // =========================
-  // STATUS BADGE
-  // =========================
-
   Widget _statusBadge(String status) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 5,
+      ),
       decoration: BoxDecoration(
         color: const Color(0xFFDFF0FF),
         borderRadius: BorderRadius.circular(20),
@@ -1261,10 +1463,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // =========================
-  // STATISTIC CARD
-  // =========================
-
   Widget _statCard({
     required IconData icon,
     required String title,
@@ -1278,7 +1476,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 5),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 5,
+          ),
         ],
       ),
       child: Row(
@@ -1290,14 +1491,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               color: color,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: primary, size: 21),
+            child: Icon(
+              icon,
+              color: primary,
+              size: 21,
+            ),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontSize: 10, color: grey)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: grey,
+                  ),
+                ),
                 const SizedBox(height: 4),
                 Text(
                   value,
@@ -1310,7 +1521,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 const SizedBox(height: 3),
                 Text(
                   subtitle,
-                  style: const TextStyle(fontSize: 9, color: primary),
+                  style: const TextStyle(
+                    fontSize: 9,
+                    color: primary,
+                  ),
                 ),
               ],
             ),
@@ -1320,19 +1534,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  // =========================
-  // ORDER CARD
-  // =========================
-
-  Widget _orderCard({required Map<String, dynamic> order}) {
-    final orderId = '#${order['id']}';
-    final status = customerOrderStatus(order);
-    final service = customerOrderServiceName(order);
-    final detail =
-        '${formatCustomerWeight(order['weight_kg'])} • '
-        '${formatCustomerDate(order['created_at'])}';
-    final price = formatCustomerPrice(order['total_price']);
-
+  Widget _orderCard({
+    required String orderId,
+    required String status,
+    required String service,
+    required String detail,
+    required String price,
+  }) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(15),
@@ -1340,7 +1548,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
         boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 5),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 5,
+          ),
         ],
       ),
       child: Column(
@@ -1380,9 +1591,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ],
           ),
-
           const SizedBox(height: 12),
-
           Text(
             service,
             style: const TextStyle(
@@ -1391,23 +1600,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               fontSize: 14,
             ),
           ),
-
           const SizedBox(height: 5),
-
-          Text(detail, style: const TextStyle(color: grey, fontSize: 11)),
-
+          Text(
+            detail,
+            style: const TextStyle(
+              color: grey,
+              fontSize: 11,
+            ),
+          ),
           const SizedBox(height: 12),
-
           const Divider(height: 1),
-
           const SizedBox(height: 10),
-
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'Total Pembayaran',
-                style: TextStyle(fontSize: 11, color: grey),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: grey,
+                ),
               ),
               Text(
                 price,
