@@ -1,18 +1,26 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../repositories/auth_repository.dart';
+import '../repositories/customer_repository.dart';
+import '../storage/token_storage.dart';
 import 'laundry_tracking_page.dart';
 import 'login_page.dart';
 import 'notification_page.dart';
 import 'orders_page.dart';
 
+typedef OrderMap = Map<String, dynamic>;
+
 class HomePage extends StatefulWidget {
   final Map user;
+  final CustomerRepository? customerRepository;
 
   const HomePage({
     super.key,
     required this.user,
+    this.customerRepository,
   });
 
   @override
@@ -27,22 +35,25 @@ class _HomePageState extends State<HomePage> {
 
   final ApiClient _apiClient = ApiClient();
   final AuthRepository _authRepository = AuthRepository();
+  final TokenStorage _tokenStorage = TokenStorage();
   final GlobalKey<OrdersPageState> _ordersPageKey =
       GlobalKey<OrdersPageState>();
 
+  late OrderMap _userData;
   int selectedIndex = 0;
   bool isLoadingOrders = true;
+  bool _notifEnabled = true;
   String? ordersError;
-  List userOrders = [];
+  List<OrderMap> userOrders = [];
 
   String get customerName =>
-      widget.user['name']?.toString().trim().isNotEmpty == true
-          ? widget.user['name'].toString()
+      _userData['name']?.toString().trim().isNotEmpty == true
+          ? _userData['name'].toString()
           : 'Pelanggan';
 
   String get customerPhone =>
-      widget.user['phone']?.toString().trim().isNotEmpty == true
-          ? widget.user['phone'].toString()
+      _userData['phone']?.toString().trim().isNotEmpty == true
+          ? _userData['phone'].toString()
           : '-';
 
   String get currentDate {
@@ -69,6 +80,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _userData = OrderMap.from(widget.user);
     _loadUserOrders();
   }
 
@@ -85,11 +97,11 @@ class _HomePageState extends State<HomePage> {
       );
 
       final rawList = response['data'];
-      final parsedOrders = [];
+      final List<OrderMap> parsedOrders = [];
       if (rawList is List) {
         for (final item in rawList) {
           if (item is Map) {
-            parsedOrders.add(Map.from(item));
+            parsedOrders.add(OrderMap.from(item));
           }
         }
       }
@@ -110,9 +122,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  bool _isCompletedOrder(dynamic rawOrder) {
-    if (rawOrder is! Map) return false;
-    final order = Map<String, dynamic>.from(rawOrder);
+  bool _isCompletedOrder(OrderMap order) {
     final status =
         (order['status'] ?? order['current_status'] ?? '')
             .toString()
@@ -127,13 +137,13 @@ class _HomePageState extends State<HomePage> {
         order['picked_up_at'] != null;
   }
 
-  List get _activeOrders =>
+  List<OrderMap> get _activeOrders =>
       userOrders.where((order) => !_isCompletedOrder(order)).toList();
 
-  List get _completedOrders =>
+  List<OrderMap> get _completedOrders =>
       userOrders.where((order) => _isCompletedOrder(order)).toList();
 
-  Map? get _primaryActiveOrder =>
+  OrderMap? get _primaryActiveOrder =>
       _activeOrders.isNotEmpty ? _activeOrders.first : null;
 
   double _parseWeight(dynamic rawWeight) {
@@ -192,37 +202,6 @@ class _HomePageState extends State<HomePage> {
     return '${parsed.day} ${months[parsed.month - 1]} ${parsed.year}';
   }
 
-  int _progressStepFromStatus(String rawStatus) {
-    final status = rawStatus
-        .toLowerCase()
-        .replaceAll('_', ' ')
-        .replaceAll('-', ' ')
-        .trim();
-
-    if (status.contains('selesai') ||
-        status.contains('completed') ||
-        status.contains('diambil') ||
-        status.contains('picked up')) {
-      return 4;
-    }
-
-    if (status.contains('setrika') ||
-        status.contains('iron') ||
-        status.contains('siap') ||
-        status.contains('ready')) {
-      return 3;
-    }
-
-    if (status.contains('cuci') ||
-        status.contains('wash') ||
-        status.contains('kering') ||
-        status.contains('dry')) {
-      return 2;
-    }
-
-    return 1;
-  }
-
   String _formatStatusLabel(String rawStatus) {
     final status = rawStatus
         .toLowerCase()
@@ -263,7 +242,38 @@ class _HomePageState extends State<HomePage> {
     return rawStatus.replaceAll('_', ' ');
   }
 
-  String _serviceName(Map order) {
+  int _progressStepFromStatus(String rawStatus) {
+    final status = rawStatus
+        .toLowerCase()
+        .replaceAll('_', ' ')
+        .replaceAll('-', ' ')
+        .trim();
+
+    if (status.contains('selesai') ||
+        status.contains('completed') ||
+        status.contains('diambil') ||
+        status.contains('picked up')) {
+      return 4;
+    }
+
+    if (status.contains('setrika') ||
+        status.contains('iron') ||
+        status.contains('siap') ||
+        status.contains('ready')) {
+      return 3;
+    }
+
+    if (status.contains('cuci') ||
+        status.contains('wash') ||
+        status.contains('kering') ||
+        status.contains('dry')) {
+      return 2;
+    }
+
+    return 1;
+  }
+
+  String _serviceName(OrderMap order) {
     final serviceObj = order['service'];
     if (serviceObj is Map && serviceObj['name'] != null) {
       return serviceObj['name'].toString();
@@ -274,7 +284,7 @@ class _HomePageState extends State<HomePage> {
     return 'Layanan Laundry';
   }
 
-  String _orderCode(Map order) {
+  String _orderCode(OrderMap order) {
     if (order['order_number'] != null &&
         order['order_number'].toString().isNotEmpty) {
       return order['order_number'].toString();
@@ -285,7 +295,7 @@ class _HomePageState extends State<HomePage> {
     return '#${order['id'] ?? '-'}';
   }
 
-  void openTracking(Map order) {
+  Future<void> openTracking(OrderMap order) async {
     final rawStatus =
         (order['status'] ?? order['current_status'] ?? '').toString();
 
@@ -300,7 +310,7 @@ class _HomePageState extends State<HomePage> {
       'raw': order,
     };
 
-    Navigator.push(
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => LaundryTrackingPage(
@@ -308,6 +318,136 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+    await _loadUserOrders();
+  }
+
+  Future<void> _editProfileDialog() async {
+    final nameCtrl = TextEditingController(
+      text: _userData['name']?.toString() ?? '',
+    );
+    final addressCtrl = TextEditingController(
+      text: _userData['address']?.toString() ?? '',
+    );
+    final rawGender = _userData['gender']?.toString().toUpperCase();
+    String selectedGender =
+        (rawGender == 'L' || rawGender == 'MALE') ? 'L' : 'P';
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Edit Profil Pengguna'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Lengkap',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: addressCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Alamat Antar-Jemput',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedGender,
+                  decoration: const InputDecoration(
+                    labelText: 'Jenis Kelamin',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'P', child: Text('Perempuan')),
+                    DropdownMenuItem(value: 'L', child: Text('Laki-laki')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      setDialogState(() => selectedGender = val);
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primary,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+
+    final updatedName = nameCtrl.text.trim();
+    final updatedAddress = addressCtrl.text.trim();
+
+    setState(() {
+      if (updatedName.isNotEmpty) {
+        _userData['name'] = updatedName;
+      }
+      _userData['address'] = updatedAddress;
+      _userData['gender'] = selectedGender;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        backgroundColor: Color(0xFF159B78),
+        content: Text('Profil berhasil diperbarui!'),
+      ),
+    );
+  }
+
+  Future<void> _openWhatsAppCustomerCare() async {
+    const String adminWhatsApp = '6283146854255';
+    final String message = Uri.encodeComponent(
+      'Halo Customer Care SESARANA Laundry, saya $customerName ($customerPhone) ingin menanyakan informasi pesanan laundry saya.',
+    );
+    final Uri waUri = Uri.parse('https://wa.me/$adminWhatsApp?text=$message');
+
+    try {
+      final launched = await launchUrl(
+        waUri,
+        mode: kIsWeb
+          ? LaunchMode.platformDefault
+          : LaunchMode.externalApplication,
+        webOnlyWindowName: '_blank',
+      );
+
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak dapat membuka WhatsApp di perangkat ini.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal membuka WhatsApp. Pastikan browser/WA tersedia.'),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -318,7 +458,12 @@ class _HomePageState extends State<HomePage> {
         key: _ordersPageKey,
         isActiveTab: selectedIndex == 1,
       ),
-      const NotificationPage(),
+      NotificationPage(
+        orders: userOrders,
+        isLoading: isLoadingOrders,
+        errorMessage: ordersError,
+        onRefresh: _loadUserOrders,
+      ),
       _buildProfileContent(),
     ];
 
@@ -337,7 +482,7 @@ class _HomePageState extends State<HomePage> {
           setState(() {
             selectedIndex = index;
           });
-          if (index == 0 || index == 3) {
+          if (index == 0 || index == 2 || index == 3) {
             _loadUserOrders();
           } else if (index == 1) {
             _ordersPageKey.currentState?.loadOrders(silent: true);
@@ -692,7 +837,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildActiveOrderCard(Map activeOrder) {
+  Widget _buildActiveOrderCard(OrderMap activeOrder) {
     final rawStatus =
         (activeOrder['status'] ?? activeOrder['current_status'] ?? '')
             .toString();
@@ -833,12 +978,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildProfileContent() {
-    final rawAddress = widget.user['address']?.toString().trim();
+    final rawAddress = _userData['address']?.toString().trim();
     final address = (rawAddress == null || rawAddress.isEmpty)
         ? 'Belum diisi'
         : rawAddress;
 
-    final rawGender = widget.user['gender']?.toString().toUpperCase();
+    final rawGender = _userData['gender']?.toString().toUpperCase();
     final gender = rawGender == 'P' || rawGender == 'FEMALE'
         ? 'Perempuan'
         : rawGender == 'L' || rawGender == 'MALE'
@@ -851,8 +996,7 @@ class _HomePageState extends State<HomePage> {
       (sum, item) => sum + _parseWeight(item['weight_kg']),
     );
     final pointReward =
-        (widget.user['points'] ?? widget.user['point_reward'] ?? 0)
-            .toString();
+        (_userData['points'] ?? _userData['point_reward'] ?? 0).toString();
 
     return RefreshIndicator(
       onRefresh: _loadUserOrders,
@@ -874,32 +1018,36 @@ class _HomePageState extends State<HomePage> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD4EBFF),
-                    borderRadius: BorderRadius.circular(25),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.verified,
-                        size: 15,
-                        color: primary,
-                      ),
-                      SizedBox(width: 5),
-                      Text(
-                        'Terverifikasi',
-                        style: TextStyle(
+                InkWell(
+                  onTap: _editProfileDialog,
+                  borderRadius: BorderRadius.circular(25),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFD4EBFF),
+                      borderRadius: BorderRadius.circular(25),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 15,
                           color: primary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
                         ),
-                      ),
-                    ],
+                        SizedBox(width: 5),
+                        Text(
+                          'Edit Profil',
+                          style: TextStyle(
+                            color: primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -1017,6 +1165,8 @@ class _HomePageState extends State<HomePage> {
                   Icons.location_on_outlined,
                   'Alamat Antar-Jemput',
                   address,
+                  onTap: _editProfileDialog,
+                  showEditIcon: true,
                 ),
                 _profileDetail(
                   Icons.store_outlined,
@@ -1033,11 +1183,15 @@ class _HomePageState extends State<HomePage> {
                   Icons.person_outline,
                   'Nama Lengkap',
                   customerName,
+                  onTap: _editProfileDialog,
+                  showEditIcon: true,
                 ),
                 _profileDetail(
                   Icons.wc_outlined,
                   'Jenis Kelamin',
                   gender,
+                  onTap: _editProfileDialog,
+                  showEditIcon: true,
                 ),
               ],
             ),
@@ -1048,8 +1202,21 @@ class _HomePageState extends State<HomePage> {
                 _profileMenu(
                   Icons.notifications_active_outlined,
                   'Notifikasi WhatsApp & Aplikasi',
-                  'Aktif',
-                  onTap: () {},
+                  _notifEnabled ? 'Aktif' : 'Nonaktif',
+                  onTap: () {
+                    setState(() {
+                      _notifEnabled = !_notifEnabled;
+                    });
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          _notifEnabled
+                              ? 'Notifikasi WhatsApp & Aplikasi diaktifkan'
+                              : 'Notifikasi WhatsApp & Aplikasi dinonaktifkan',
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 _profileMenu(
                   Icons.help_outline,
@@ -1063,11 +1230,8 @@ class _HomePageState extends State<HomePage> {
                 _profileMenu(
                   Icons.support_agent,
                   'Hubungi Customer Care Outlet',
-                  'Layanan bantuan pelanggan',
-                  onTap: () => _showProfileInfo(
-                    'Customer Care',
-                    'Silakan hubungi petugas outlet SESARANA.',
-                  ),
+                  'Chat langsung via WhatsApp',
+                  onTap: _openWhatsAppCustomerCare,
                 ),
                 _profileMenu(
                   Icons.security_outlined,
@@ -1106,7 +1270,7 @@ class _HomePageState extends State<HomePage> {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Pembaruan data pribadi dapat dilakukan dengan mengonfirmasi ke kasir laundry saat kunjungan berikutnya demi keamanan pesanan Anda.',
+                      'Ketuk ikon pensil atau tombol Edit Profil di atas untuk memperbarui nama, alamat antar-jemput, atau jenis kelamin Anda.',
                       style: TextStyle(
                         color: Color(0xFF33647C),
                         fontSize: 11,
@@ -1150,7 +1314,7 @@ class _HomePageState extends State<HomePage> {
                     try {
                       await _authRepository.logout();
                     } catch (_) {
-                      await _authRepository.tokenStorage.deleteToken();
+                      await _tokenStorage.clearSession();
                     }
 
                     if (!mounted) return;
@@ -1262,44 +1426,56 @@ class _HomePageState extends State<HomePage> {
   Widget _profileDetail(
     IconData icon,
     String title,
-    String value,
-  ) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEBF5FF),
-        borderRadius: BorderRadius.circular(11),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: primary, size: 24),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: grey,
-                    fontSize: 11,
+    String value, {
+    VoidCallback? onTap,
+    bool showEditIcon = false,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(11),
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEBF5FF),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: primary, size: 24),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: grey,
+                      fontSize: 11,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  value,
-                  style: const TextStyle(
-                    color: dark,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 5),
+                  Text(
+                    value,
+                    style: const TextStyle(
+                      color: dark,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+            if (showEditIcon)
+              const Icon(
+                Icons.edit_outlined,
+                size: 18,
+                color: primary,
+              ),
+          ],
+        ),
       ),
     );
   }

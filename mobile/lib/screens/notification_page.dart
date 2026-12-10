@@ -1,245 +1,219 @@
 import 'package:flutter/material.dart';
 
-import '../utils/customer_order_formatters.dart';
+typedef OrderMap = Map<String, dynamic>;
 
 class NotificationPage extends StatelessWidget {
+  final List<OrderMap> orders;
+  final Future<void> Function() onRefresh;
+  final bool isLoading;
+  final String? errorMessage;
+
   const NotificationPage({
     super.key,
     required this.orders,
-    required this.isLoading,
-    required this.errorMessage,
     required this.onRefresh,
+    this.isLoading = false,
+    this.errorMessage,
   });
 
-  final List<Map<String, dynamic>> orders;
-  final bool isLoading;
-  final String? errorMessage;
-  final Future<void> Function() onRefresh;
-
   static const Color primary = Color(0xFF00658F);
+  static const Color background = Color(0xFFF6FAFF);
   static const Color dark = Color(0xFF021E2D);
-  static const Color grey = Color(0xFF687780);
+  static const Color grey = Color(0xFF40484E);
 
-  List<Map<String, dynamic>> _activities() {
-    final activities = <Map<String, dynamic>>[];
-
-    for (final order in orders) {
-      for (final history in customerOrderHistories(order)) {
-        final status = history['status']?.toString() ?? 'Status diperbarui';
-        final note = history['note']?.toString();
-        final changedAt = history['changed_at'];
-
-        activities.add({
-          'id': '${order['id']}_${history['id'] ?? changedAt}',
-          'title': 'Status pesanan #${order['id']}',
-          'message':
-              '${customerOrderServiceName(order)} — '
-              '${note == null || note.isEmpty ? status : note}',
-          'status': status,
-          'time': formatCustomerDateTime(changedAt),
-          'sortDate': DateTime.tryParse(changedAt?.toString() ?? ''),
-        });
-      }
+  String _orderCode(OrderMap order) {
+    if (order['order_number'] != null &&
+        order['order_number'].toString().isNotEmpty) {
+      return order['order_number'].toString();
     }
-
-    activities.sort((first, second) {
-      final firstDate = first['sortDate'] as DateTime?;
-      final secondDate = second['sortDate'] as DateTime?;
-      if (firstDate == null) return 1;
-      if (secondDate == null) return -1;
-      return secondDate.compareTo(firstDate);
-    });
-
-    return activities;
+    if (order['code'] != null && order['code'].toString().isNotEmpty) {
+      return order['code'].toString();
+    }
+    return '#${order['id'] ?? '-'}';
   }
 
-  IconData _iconForStatus(String status) {
-    switch (status) {
-      case 'Diterima':
-        return Icons.inventory_2_outlined;
-      case 'Dicuci':
-        return Icons.local_laundry_service_outlined;
-      case 'Setrika':
-        return Icons.iron_outlined;
-      case 'Selesai':
-      case 'Diambil':
-        return Icons.check_circle_outline;
-      default:
-        return Icons.notifications_outlined;
+  String _serviceName(OrderMap order) {
+    final serviceObj = order['service'];
+    if (serviceObj is Map && serviceObj['name'] != null) {
+      return serviceObj['name'].toString();
     }
+    if (order['service_name'] != null) {
+      return order['service_name'].toString();
+    }
+    return 'Layanan Laundry';
+  }
+
+  String _statusLabel(OrderMap order) {
+    final raw =
+        (order['status'] ?? order['current_status'] ?? 'Diproses').toString();
+    final s = raw.toLowerCase().replaceAll('_', ' ').trim();
+    if (s.contains('selesai') || s.contains('completed')) return 'Selesai';
+    if (s.contains('diambil') || s.contains('picked up')) {
+      return 'Selesai (Diambil)';
+    }
+    if (s.contains('setrika') || s.contains('iron')) return 'Sedang Disetrika';
+    if (s.contains('cuci') || s.contains('wash')) return 'Sedang Dicuci';
+    if (s.contains('terima') || s.contains('received')) return 'Diterima';
+    return raw;
+  }
+
+  String _formatDate(dynamic isoDate) {
+    if (isoDate == null) return '';
+    final parsed = DateTime.tryParse(isoDate.toString())?.toLocal();
+    if (parsed == null) return isoDate.toString();
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+      'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+    ];
+    final hour = parsed.hour.toString().padLeft(2, '0');
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '${parsed.day} ${months[parsed.month - 1]} ${parsed.year}, $hour:$minute';
   }
 
   @override
   Widget build(BuildContext context) {
-    final activities = _activities();
-
     return Scaffold(
-      backgroundColor: const Color(0xFFF6FAFF),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: dark,
-        elevation: 0,
-        title: const Text(
-          'Aktivitas Pesanan',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-      ),
+      backgroundColor: background,
       body: RefreshIndicator(
         onRefresh: onRefresh,
-        child: isLoading && activities.isEmpty
-            ? ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: const [
-                  SizedBox(
-                    height: 320,
-                    child: Center(child: CircularProgressIndicator()),
+        color: primary,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Notifikasi',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: dark,
                   ),
-                ],
+                ),
+                IconButton(
+                  onPressed: onRefresh,
+                  icon: const Icon(Icons.refresh, color: primary),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (isLoading && orders.isEmpty)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: CircularProgressIndicator(color: primary),
+                ),
               )
-            : errorMessage != null && activities.isEmpty
-            ? ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                  SizedBox(
-                    height: 320,
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
+            else if (errorMessage != null && orders.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'Gagal memuat notifikasi: $errorMessage',
+                  style: const TextStyle(color: Colors.red, fontSize: 12),
+                ),
+              )
+            else if (orders.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: const Column(
+                  children: [
+                    Icon(Icons.notifications_none, size: 40, color: grey),
+                    SizedBox(height: 8),
+                    Text(
+                      'Belum ada notifikasi pesanan',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: dark,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ...orders.map((order) {
+                final code = _orderCode(order);
+                final status = _statusLabel(order);
+                final service = _serviceName(order);
+                final date =
+                    _formatDate(order['updated_at'] ?? order['created_at']);
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.03),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEBF5FF),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.local_laundry_service,
+                          color: primary,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
                         child: Column(
-                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(errorMessage!, textAlign: TextAlign.center),
-                            const SizedBox(height: 12),
-                            ElevatedButton(
-                              onPressed: onRefresh,
-                              child: const Text('Coba lagi'),
+                            Text(
+                              'Update Status: $status',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: dark,
+                              ),
                             ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Pesanan $code ($service) saat ini berstatus $status.',
+                              style: const TextStyle(fontSize: 12, color: grey),
+                            ),
+                            if (date.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                date,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
-              )
-            : activities.isEmpty
-            ? _emptyList()
-            : ListView.builder(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
-                itemCount: activities.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return const Padding(
-                      padding: EdgeInsets.only(left: 4, bottom: 12),
-                      child: Text(
-                        'Pembaruan dari riwayat status pesanan Anda.',
-                        style: TextStyle(color: grey, fontSize: 13),
-                      ),
-                    );
-                  }
-
-                  final activity = activities[index - 1];
-                  return _activityCard(activity);
-                },
-              ),
-      ),
-    );
-  }
-
-  Widget _emptyList() {
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      children: const [
-        SizedBox(
-          height: 380,
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.notifications_none,
-                  size: 75,
-                  color: Color(0xFF9ABACB),
-                ),
-                SizedBox(height: 15),
-                Text(
-                  'Belum Ada Aktivitas',
-                  style: TextStyle(
-                    color: dark,
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                SizedBox(height: 7),
-                Text(
-                  'Pembaruan status pesanan akan muncul di sini.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: grey, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
+                );
+              }),
+          ],
         ),
-      ],
-    );
-  }
-
-  Widget _activityCard(Map<String, dynamic> activity) {
-    return Container(
-      key: ValueKey(activity['id']),
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              color: const Color(0xFFD5EDFC),
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: Icon(
-              _iconForStatus(activity['status'] as String),
-              color: primary,
-              size: 23,
-            ),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  activity['title'] as String,
-                  style: const TextStyle(
-                    color: dark,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 7),
-                Text(
-                  activity['message'] as String,
-                  style: const TextStyle(
-                    color: grey,
-                    fontSize: 12,
-                    height: 1.5,
-                  ),
-                ),
-                const SizedBox(height: 9),
-                Text(
-                  activity['time'] as String,
-                  style: const TextStyle(color: grey, fontSize: 10),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
